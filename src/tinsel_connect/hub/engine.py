@@ -222,6 +222,15 @@ class Engine:
             self._save_result(cid, call, result)
             self._maybe_resume(cid)
 
+    def fail_interrupted(self, tasks: list[dict]) -> None:
+        """After a hub restart, give interrupted tool calls an honest result."""
+        for t in tasks:
+            if t.get("conversation_id") and t.get("tool_call_id"):
+                if self.memory.get_conversation(t["conversation_id"]):
+                    self._save_result(t["conversation_id"],
+                                      {"id": t["tool_call_id"], "name": t["tool"]},
+                                      {"ok": False, "error": t["error"]})
+
     def _maybe_resume(self, cid: str) -> None:
         if not _unanswered_calls(self.memory.messages(cid, CONTEXT_MESSAGES)):
             self.start(cid)
@@ -305,10 +314,16 @@ class Engine:
 
 
 def _unanswered_calls(history: list[dict]) -> list[str]:
+    """Tool calls still waiting for a result, unless the user has spoken since.
+
+    A new user message is answered straight away; pending approvals stay pending and
+    are shown to the model as 'waiting for approval'.
+    """
     answered = {m["tool_call_id"] for m in history if m["role"] == "tool"}
-    last_assistant = next((m for m in reversed(history) if m["role"] == "assistant"), None)
-    if not last_assistant or not last_assistant["tool_calls"]:
+    last = next((m for m in reversed(history) if m["role"] in {"assistant", "user"}), None)
+    if not last or last["role"] == "user" or not last["tool_calls"]:
         return []
+    last_assistant = last
     return [c["id"] for c in last_assistant["tool_calls"] if c["id"] not in answered]
 
 

@@ -175,3 +175,29 @@ def test_compact_tool_content_marks_untrusted():
     raw = json.dumps({"ok": True, "url": "u", "title": "t", "text": "x" * 10000, "links": []})
     out = compact_tool_content("web_fetch", raw)
     assert out.startswith("UNTRUSTED DATA") and len(out) < 4000
+
+
+async def test_new_message_answered_while_approval_pending(tmp_path, actions):
+    hub = make_hub(tmp_path)
+    await attach_fake_agent(hub, actions)
+    cid = await converse(hub, "run tests in tinsel")
+    await hub.engine.post_user_message(cid, "remember that I like tea", None)
+    await hub.engine.wait_idle(cid)
+    assert "remember: I like tea" in last_reply(hub, cid)
+    pending = hub.tasks.list(status="awaiting_approval")
+    assert len(pending) == 1  # still waiting for the user, not silently dropped
+
+
+async def test_restart_fails_interrupted_tasks_honestly(tmp_path):
+    hub = make_hub(tmp_path)
+    conv = hub.memory.create_conversation()
+    hub.memory.add_message(conv["id"], "user", "open tinsel")
+    hub.memory.add_message(conv["id"], "assistant", "", tool_calls=[
+        {"id": "c1", "name": "open_project", "arguments": {"project": "tinsel"}}])
+    hub.tasks.create(tool="open_project", params={"project": "tinsel"}, risk="safe",
+                     status="running", conversation_id=conv["id"], tool_call_id="c1")
+    interrupted = hub.tasks.recover_after_restart()
+    hub.engine.fail_interrupted(interrupted)
+    assert interrupted[0]["status"] == "failed"
+    tool = [m for m in hub.memory.messages(conv["id"]) if m["role"] == "tool"][0]
+    assert "restarted" in json.loads(tool["content"])["error"]

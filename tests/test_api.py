@@ -162,3 +162,13 @@ def _wait_tasks(client, status, timeout=5):
             return tasks
         time.sleep(0.05)
     raise AssertionError("no task")
+
+
+def test_cancelling_an_approval_request_declines_it(hub, app_client, actions):
+    app_client.portal.call(attach_fake_agent, hub, actions)
+    conv = app_client.post("/api/conversations").json()
+    app_client.post(f"/api/conversations/{conv['id']}/messages",
+                    json={"text": "run tests in tinsel"})
+    tid = _wait_tasks(app_client, "awaiting_approval")[0]["id"]
+    assert app_client.post(f"/api/tasks/{tid}/cancel").json()["ok"]
+    assert app_client.get(f"/api/tasks/{tid}").json()["status"] == "rejected"

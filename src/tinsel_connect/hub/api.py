@@ -136,9 +136,10 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        n = hub.tasks.recover_after_restart()
-        if n:
-            log.warning("Marked %d interrupted tasks as failed after restart", n)
+        interrupted = hub.tasks.recover_after_restart()
+        if interrupted:
+            log.warning("Marked %d interrupted tasks as failed after restart", len(interrupted))
+            hub.engine.fail_interrupted(interrupted)
         stop = asyncio.Event()
 
         async def housekeeping():
@@ -294,7 +295,7 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
     @app.get("/api/tasks")
     async def list_tasks(status: str | None = None, limit: int = 100,
                          dev: dict = Depends(client)):
-        return [_task_out(hub, t) for t in hub.tasks.list(min(limit, 500), status)]
+        return [_task_out(hub, t) for t in hub.tasks.list(max(1, min(limit, 500)), status)]
 
     @app.get("/api/tasks/{tid}")
     async def get_task(tid: str, dev: dict = Depends(client)):
@@ -319,6 +320,10 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
 
     @app.post("/api/tasks/{tid}/cancel")
     async def cancel(tid: str, dev: dict = Depends(client)):
+        task = hub.tasks.get(tid)
+        if task and task["status"] == "awaiting_approval":
+            await hub.engine.decide(tid, False, dev["id"])  # cancelling a request = declining
+            return {"ok": True}
         if not await hub.tasks.cancel(tid, dev["id"]):
             raise HTTPException(409, "That task has already finished.")
         return {"ok": True}
@@ -421,7 +426,8 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
 
     @app.get("/api/audit")
     async def audit(limit: int = 100, dev: dict = Depends(client)):
-        rows = hub.db.all("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (min(limit, 500),))
+        rows = hub.db.all("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
+                          (max(1, min(limit, 500)),))
         for r in rows:
             r["detail"] = json.loads(r.pop("detail_json") or "{}")
         return rows

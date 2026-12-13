@@ -16,4 +16,4 @@ First working prototype.
 - PWA for iPhone and desktop: chat, voice input, spoken replies, tasks and approvals,
   devices and pairing codes, memory editor, files, activity log, settings, trusted actions.
 - Windows setup, startup and Tailscale scripts; model benchmark script.
-- 92 automated tests.
+- 95 automated tests.

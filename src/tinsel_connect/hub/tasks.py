@@ -274,13 +274,15 @@ class TaskService:
         self.event(tid, "approved", f"Approved by {actor}")
         return self._set(tid, status="queued", decided_by=actor)
 
-    def recover_after_restart(self) -> int:
+    def recover_after_restart(self) -> list[dict]:
         """Tasks interrupted by a hub restart are failed honestly, not left 'running'."""
-        cur = self.db.execute(
-            "UPDATE tasks SET status = 'failed', error = 'The hub restarted while this was "
-            "running; check whether it happened.', finished_at = ?, updated_at = ? "
-            "WHERE status IN ('queued', 'running')", (now(), now()))
-        return cur.rowcount
+        rows = self.db.all("SELECT id FROM tasks WHERE status IN ('queued', 'running')")
+        error = ("The hub restarted while this was running, so I can't confirm it happened. "
+                 "Please check.")
+        self.db.execute(
+            "UPDATE tasks SET status = 'failed', error = ?, finished_at = ?, updated_at = ? "
+            "WHERE status IN ('queued', 'running')", (error, now(), now()))
+        return [self.get(r["id"]) for r in rows]
 
 
 def _decode(row: dict) -> dict:
