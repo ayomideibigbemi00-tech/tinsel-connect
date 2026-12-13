@@ -87,8 +87,8 @@ def test_delete_goes_to_recoverable_trash(actions, agent_cfg):
     f.write_text("bye")
     out = run(actions, "delete_file", path="Desktop/old.txt")
     assert not f.exists() and Path(out["trashed_to"]).read_text() == "bye"
-    manifest = (agent_cfg.trash_dir / "manifest.jsonl").read_text()
-    assert str(f) in manifest
+    lines = (agent_cfg.trash_dir / "manifest.jsonl").read_text().splitlines()
+    assert json.loads(lines[-1])["original"] == str(f)
     with pytest.raises(ActionError):
         run(actions, "delete_file", path="Desktop")
 
