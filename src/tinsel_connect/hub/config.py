@@ -34,7 +34,7 @@ class HubConfig:
     # Model provider: "ollama" (local), or "rules" (no model; built-in command parser).
     model_provider: str = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = "qwen3:4b"
+    ollama_model: str = "gemma4:e4b"
     ollama_num_ctx: int = 8192
     # Ollama unloads the model after this idle time, so it uses no RAM/VRAM when idle.
     ollama_keep_alive: str = "5m"

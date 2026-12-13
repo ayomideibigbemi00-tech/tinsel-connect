@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-13)
+
+- Default model is now `gemma4:e4b`, chosen by benchmark on ETA-01.
+- `setup.ps1 -Dev` installs the test tools; troubleshooting for sleep and mis-paired agents.
+- Benchmark re-reads VRAM use after the run (the cold-load figure can be partial).
+
 ## 0.1.0 (2026-12-13)
 
 First working prototype.

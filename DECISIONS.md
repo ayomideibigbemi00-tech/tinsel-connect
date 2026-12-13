@@ -17,10 +17,12 @@ Each entry: what was decided, why, and what would change it.
 5. **A rules parser as fallback model.** E said the model doesn't need to be very good; the
    ecosystem must work. With rules, the core commands work instantly with no model at all
    and keep working when Ollama is stopped or loading.
-6. **Default model `qwen3:4b` (provisional).** About 2.5 GB at Q4, fits the 4 GB RTX A2000
-   with a modest context, and has native tool calling in Ollama. To be confirmed by
-   `scripts/benchmark_models.py` on ETA-01 against `gemma4:e4b`, `llama3.2:3b` and
-   `qwen3:1.7b`; the winner becomes the default. Models unload after 5 idle minutes.
+6. **Default model `gemma4:e4b`, chosen by benchmark on ETA-01 (2026-12-13).** Results of
+   `scripts/benchmark_models.py` (12 assistant commands; see `benchmarks/eta-01-2026-12-13.md`):
+   gemma4:e4b 12/12, median reply 1.9 s, fully on the GPU (about 2.5 of 4 GB in use);
+   qwen3:4b 11/12 but 74 s median; llama3.2:3b 8/12 (wrong tools); qwen3:1.7b 9/12 (wrote tool
+   calls as text). Trade-off: 6.6 GB on disk and about 46 s cold load, which the 5-minute
+   keep-alive hides for back-to-back use. Re-run the benchmark when new small models appear.
 7. **No arbitrary shell, ever.** Commands are named argv lists in the agent's config;
    apps are an allow-list; paths must resolve inside approved folders. The model chooses
    *which* approved thing to do, never *what code* to run.
