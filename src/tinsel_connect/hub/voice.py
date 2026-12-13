@@ -1,0 +1,89 @@
+"""Speech-to-text on the laptop with faster-whisper (optional, free, offline).
+
+Install with ``pip install tinsel-connect[voice]``. The model downloads once
+(base.en is about 140 MB) and is unloaded after a few idle minutes to free memory.
+If faster-whisper is not installed, the app falls back to the phone's own speech
+recognition, and says so.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+import threading
+import time
+
+
+class VoiceUnavailable(Exception):
+    pass
+
+
+class Transcriber:
+    def __init__(self, model_name: str = "base.en", device: str = "auto", idle_unload_s: int = 300):
+        self.model_name = model_name
+        self.device = device
+        self.idle_unload_s = idle_unload_s
+        self._model = None
+        self._lock = threading.Lock()
+        self._last_used = 0.0
+
+    @staticmethod
+    def available() -> bool:
+        try:
+            import faster_whisper  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    def _load(self):
+        if self._model is None:
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError as exc:
+                raise VoiceUnavailable("faster-whisper is not installed on the laptop") from exc
+            compute = "int8"
+            device = self.device
+            if device == "auto":
+                device = "cuda" if _has_cuda() else "cpu"
+            if device == "cuda":
+                compute = "int8_float16"
+            self._model = WhisperModel(self.model_name, device=device, compute_type=compute)
+        return self._model
+
+    def _transcribe_sync(self, audio: bytes, suffix: str) -> dict:
+        with self._lock:
+            model = self._load()
+            started = time.perf_counter()
+            fd, path = tempfile.mkstemp(suffix=suffix)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(audio)
+                segments, info = model.transcribe(path, beam_size=1, vad_filter=True)
+                text = " ".join(s.text.strip() for s in segments).strip()
+            finally:
+                os.unlink(path)
+            self._last_used = time.time()
+            return {"text": text, "language": info.language,
+                    "seconds": round(time.perf_counter() - started, 2)}
+
+    async def transcribe(self, audio: bytes, mime: str) -> dict:
+        suffix = {"audio/webm": ".webm", "audio/mp4": ".m4a", "audio/mpeg": ".mp3",
+                  "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/ogg": ".ogg"}.get(
+            mime.split(";")[0].strip(), ".m4a")
+        return await asyncio.to_thread(self._transcribe_sync, audio, suffix)
+
+    def unload_if_idle(self) -> bool:
+        if self._model is not None and time.time() - self._last_used > self.idle_unload_s:
+            with self._lock:
+                self._model = None
+            return True
+        return False
+
+
+def _has_cuda() -> bool:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:  # noqa: BLE001 - any failure means "no usable GPU"
+        return False
