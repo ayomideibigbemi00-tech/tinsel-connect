@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/
+*.db
+*.db-*
+agent-config.json
+hub-config.json
+*.egg-info/
+build/
+dist/
+.env
