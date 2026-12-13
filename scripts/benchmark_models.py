@@ -131,6 +131,13 @@ async def bench_model(base: str, model: str) -> dict:
             peak_vram = max(peak_vram, g["vram_used_mb"])
         ok, note = score(case, reply)
         results.append({"prompt": case[0], "ok": ok, "note": note, "seconds": round(dt, 2)})
+    # Re-read what Ollama reports after real use: right after a cold load the VRAM figure
+    # can still be partial (seen with gemma4:e4b on ETA-01).
+    async with httpx.AsyncClient(timeout=30) as c:
+        ps_after = (await c.get(f"{base}/api/ps")).json()
+    after = next((m for m in ps_after.get("models", []) if m["name"].startswith(model)), {})
+    if after.get("size_vram", 0) > loaded.get("size_vram", 0):
+        loaded = after
     passed = sum(r["ok"] for r in results)
     latencies.sort()
     return {

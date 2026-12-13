@@ -19,9 +19,9 @@ account except free Tailscale for reaching the laptop securely from your phone.
 | Piece | State |
 |---|---|
 | Hub: chat engine, tool calling, tasks, approvals, memory, audit log, API | Built and tested (mocked model) |
-| Windows agent: apps, projects, files, organise, commands, screenshots, system info | Built; tests pass on Ubuntu and Windows CI (incl. DPAPI token encryption); **not yet run on ETA-01** |
+| Windows agent: apps, projects, files, organise, commands, screenshots, system info | Running on ETA-01 (starts at logon); tests pass on Ubuntu and Windows CI and on ETA-01 |
 | Phone web app (PWA): chat, voice, tasks, approvals, devices, memory, files, settings | Built; checked in an iPhone-sized browser; **not yet installed on the iPhone** |
-| Local model via Ollama | Interface built and tested against a mocked Ollama; **model not yet benchmarked on ETA-01** |
+| Local model via Ollama | Running on ETA-01: `gemma4:e4b` chosen by benchmark (12/12 commands right, ~2 s replies, on the GPU) |
 | Works with no model at all | Yes: a built-in command parser handles the core commands |
 | Web search and scraping | Built (DuckDuckGo HTML, no key); pages treated as untrusted |
 | Voice | Built: laptop Whisper (optional install) with the phone's own recognition as fallback; replies read aloud by the phone |
@@ -34,7 +34,7 @@ See [ROADMAP.md](ROADMAP.md) for what's next and [SETUP.md](SETUP.md) to install
 ```powershell
 git clone https://github.com/ayomideibigbemi00-tech/tinsel-connect
 cd tinsel-connect
-powershell -ExecutionPolicy Bypass -File scripts\windows\setup.ps1 -InstallOllama
+powershell -ExecutionPolicy Bypass -File scripts\windows\setup.ps1 -InstallOllama -Voice
 scripts\windows\start-hub.ps1          # prints a pairing code for your phone
 ```
 

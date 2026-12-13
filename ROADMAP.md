@@ -3,13 +3,13 @@
 Legend: ✅ done · 🟡 built, needs real-hardware check · ⬜ not started
 
 ## M1 Architecture and environment
-✅ Architecture, repo, docs, decisions · 🟡 Hardware inspection and model benchmark on ETA-01 (script ready)
+✅ Architecture, repo, docs, decisions · ✅ Hardware inspection and model benchmark on ETA-01 (gemma4:e4b chosen)
 
 ## M2 AI backend
-✅ Engine with tool calling, conversations, memory, API, error handling, tests · 🟡 Ollama install and default model choice
+✅ Engine with tool calling, conversations, memory, API, error handling, tests · ✅ Ollama install and default model choice
 
 ## M3 Windows agent
-✅ Registration/pairing, secure connection, apps, projects, file search, file operations, organise, approved commands, screenshots, system info, reporting, permissions · 🟡 First run on ETA-01
+✅ Registration/pairing, secure connection, apps, projects, file search, file operations, organise, approved commands, screenshots, system info, reporting, permissions · ✅ Running on ETA-01 with autostart
 
 ## M4 Frontend
 ✅ Chat, tasks, approvals, devices, memory, files, activity log, settings, responsive

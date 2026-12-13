@@ -1,10 +1,11 @@
 # Tinsel Connect setup for Windows (ETA-01). Run from the repo folder in PowerShell:
-#   powershell -ExecutionPolicy Bypass -File scripts\windows\setup.ps1 [-Voice] [-InstallOllama] [-Model qwen3:4b]
+#   powershell -ExecutionPolicy Bypass -File scripts\windows\setup.ps1 [-Voice] [-Dev] [-InstallOllama] [-Model gemma4:e4b]
 # Safe to re-run. Installs nothing system-wide except Ollama when -InstallOllama is given.
 param(
     [switch]$Voice,
+    [switch]$Dev,
     [switch]$InstallOllama,
-    [string]$Model = "qwen3:4b"
+    [string]$Model = "gemma4:e4b"
 )
 $ErrorActionPreference = "Stop"
 $Repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
@@ -28,7 +29,8 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) { cmd /c "$py -m venv .venv" }
 $vpy = Join-Path $Repo ".venv\Scripts\python.exe"
 & $vpy -m pip install --upgrade pip --quiet
 $extras = "agent"
-if ($Voice) { $extras = "agent,voice" }
+if ($Voice) { $extras = "$extras,voice" }
+if ($Dev) { $extras = "$extras,dev" }   # pytest and ruff, to run the test suite
 & $vpy -m pip install -e ".[$extras]" --quiet
 & $vpy -m pip install pypdf --quiet   # optional: lets the agent read PDFs
 Write-Host "Installed tinsel-connect[$extras]"

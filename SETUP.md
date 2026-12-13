@@ -12,8 +12,10 @@ cd tinsel-connect
 powershell -ExecutionPolicy Bypass -File scripts\windows\setup.ps1 -InstallOllama -Voice
 ```
 
-- `-InstallOllama` installs Ollama with winget and downloads the default model (`qwen3:4b`).
+- `-InstallOllama` installs Ollama with winget and downloads the default model
+  (`gemma4:e4b`, 6.6 GB; chosen by benchmark, see DECISIONS.md).
   Leave it out to run with built-in commands only.
+- `-Dev` adds pytest and Ruff so you can run the test suite on the laptop.
 - `-Voice` installs faster-whisper for private speech-to-text on the laptop (about 140 MB
   model on first use). Leave it out and the phone's own recognition is used.
 
@@ -83,7 +85,7 @@ It tests tool-calling accuracy, speed and VRAM for several small models and writ
 `benchmarks\results-*.md`. Set the winner in `%LOCALAPPDATA%\TinselConnect\hub-config.json`:
 
 ```json
-{"ollama_model": "qwen3:4b"}
+{"ollama_model": "gemma4:e4b"}
 ```
 
 Other settings there: `model_provider` (`ollama` or `rules`), `ollama_keep_alive` (how long
@@ -99,6 +101,8 @@ the model stays loaded after use; default 5 minutes), `ollama_num_ctx`, `port`,
 | Laptop shows offline in Devices | Agent not running, or its token was revoked: pair it again |
 | Screenshot fails | The agent must run in your logged-in desktop session (not as a service) and the laptop must be unlocked |
 | "'tests' is not an approved command" | Add it to `commands` in the agent config |
-| Replies are slow | Use a smaller model (`qwen3:1.7b`) or `model_provider: rules`; check `nvidia-smi` shows the model on the GPU |
+| Replies are slow | Check `ollama ps` shows "100% GPU"; the first reply after 5 idle minutes reloads the model (about 45 s for gemma4:e4b). `model_provider: rules` answers core commands instantly with no model |
 | Microphone button does nothing | The page must be opened over `https://` (Tailscale address), not `http://` |
+| Agent shows offline right after pairing, log says the token was rejected | The pairing went into a different hub database. Run `tinsel-hub` and `tinsel-agent` commands from a normal PowerShell window as your own user (tools that sandbox `%LOCALAPPDATA%` write elsewhere), then pair again |
+| Laptop keeps dropping offline | Set Windows "sleep when plugged in" to Never; Lumen can't act while the laptop sleeps |
 | Logs | `%LOCALAPPDATA%\TinselConnect\hub.log` and `…\agent\agent.log` |
