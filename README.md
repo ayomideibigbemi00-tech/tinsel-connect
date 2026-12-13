@@ -19,7 +19,7 @@ account except free Tailscale for reaching the laptop securely from your phone.
 | Piece | State |
 |---|---|
 | Hub: chat engine, tool calling, tasks, approvals, memory, audit log, API | Built and tested (mocked model) |
-| Windows agent: apps, projects, files, organise, commands, screenshots, system info | Built; tested on Linux CI with Windows-specific parts guarded; **not yet run on ETA-01** |
+| Windows agent: apps, projects, files, organise, commands, screenshots, system info | Built; tests pass on Ubuntu and Windows CI (incl. DPAPI token encryption); **not yet run on ETA-01** |
 | Phone web app (PWA): chat, voice, tasks, approvals, devices, memory, files, settings | Built; checked in an iPhone-sized browser; **not yet installed on the iPhone** |
 | Local model via Ollama | Interface built and tested against a mocked Ollama; **model not yet benchmarked on ETA-01** |
 | Works with no model at all | Yes: a built-in command parser handles the core commands |
