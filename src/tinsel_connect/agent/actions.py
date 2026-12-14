@@ -225,6 +225,8 @@ class Actions:
         spec = self.cfg.apps.get(key)
         if not spec and self.cfg.full_access:
             spec = self._find_installed_app(app)
+        if not spec and self.cfg.full_access:
+            raise ActionError(self._not_installed(app))
         if not spec:
             raise ActionError(f"'{app}' is not an approved app. Approved apps: "
                               f"{', '.join(sorted(self.cfg.apps))}.")
@@ -269,6 +271,17 @@ class Actions:
             return {"label": Path(exe).stem, "candidates": [exe],
                     "process": Path(exe).name}
         return None
+
+    def _not_installed(self, app: str) -> str:
+        names = [a["name"] for a in self._start_apps()]
+        for base in self.shortcut_dirs:
+            if base.is_dir():
+                names += [lnk.stem for lnk in base.rglob("*.lnk")]
+        close = difflib.get_close_matches(app, names, n=3, cutoff=0.6)
+        hint = f" Did you mean {', '.join(close)}?" if close else (
+            " It may only exist as a website or phone app. Install it (for example with "
+            "winget) or open its website instead.")
+        return f"I couldn't find an app called '{app}' installed on this laptop.{hint}"
 
     def _start_apps(self) -> list[dict]:
         stamp, apps = self._start_apps_cache
@@ -317,21 +330,66 @@ class Actions:
         return {"app": label, "summary": f"Opened {label}{where}."}
 
     def close_app(self, app: str) -> dict:
-        key, spec, _ = self._app_argv(app)
-        proc_name = spec.get("process")
-        if not proc_name:
-            raise ActionError(f"I don't know how to close {spec.get('label', key)}.")
+        try:
+            key, spec, _ = self._app_argv(app)
+        except ActionError:
+            if not self.cfg.full_access:
+                raise
+            key, spec = app.strip(), {}
+        label = spec.get("label", key)
+        names = {spec["process"].lower()} if spec.get("process") else set()
+        if not names and not self.cfg.full_access:
+            raise ActionError(f"I don't know how to close {label}.")
+        procs = self._matching_processes(app, names)
+        if not procs:
+            return {"summary": f"{label} wasn't running."}
         import psutil
 
         closed = 0
-        for proc in psutil.process_iter(["name", "username"]):
-            if (proc.info["name"] or "").lower() == proc_name.lower():
-                with contextlib.suppress(psutil.Error):
-                    proc.terminate()
-                    closed += 1
-        if not closed:
-            return {"summary": f"{spec.get('label', key)} wasn't running."}
-        return {"closed": closed, "summary": f"Closed {spec.get('label', key)}."}
+        for proc in procs:
+            with contextlib.suppress(psutil.Error):
+                proc.terminate()
+                closed += 1
+        shown = sorted({(p.info.get("name") or "") for p in procs})
+        return {"closed": closed, "processes": shown,
+                "summary": f"Closed {label} ({closed} process{'es' if closed != 1 else ''})."}
+
+    # Never closed by name, whatever is asked: Windows itself and this assistant.
+    PROTECTED = {"explorer.exe", "winlogon.exe", "csrss.exe", "lsass.exe", "services.exe",
+                 "svchost.exe", "dwm.exe", "smss.exe", "wininit.exe", "system", "registry",
+                 "fontdrvhost.exe", "sihost.exe", "ctfmon.exe", "ollama.exe",
+                 "ollama app.exe", "tailscaled.exe", "tailscale-ipn.exe"}
+
+    def _matching_processes(self, app: str, exact: set[str]) -> list:
+        """The user's own processes for an app: by known exe name, or (full access) by a
+        process or install-folder name that matches what was asked."""
+        import psutil
+
+        wanted = re.sub(r"[^a-z0-9]", "", app.lower())
+        mine = {os.getpid(), os.getppid()}
+        with contextlib.suppress(psutil.Error):
+            mine |= {p.pid for p in psutil.Process().parents()}
+        try:
+            me = psutil.Process().username()
+        except psutil.Error:
+            me = None
+        out = []
+        for proc in psutil.process_iter(["name", "exe", "username"]):
+            info = proc.info
+            name = (info.get("name") or "").lower()
+            if proc.pid in mine or name in self.PROTECTED or not name:
+                continue
+            if me and info.get("username") and info["username"] != me:
+                continue
+            hit = name in exact
+            if not hit and self.cfg.full_access and len(wanted) >= 3:
+                stem = re.sub(r"[^a-z0-9]", "", name.rsplit(".", 1)[0])
+                folder = re.sub(r"[^a-z0-9]", "", Path(info.get("exe") or "").parent.name.lower())
+                hit = stem == wanted or stem.startswith(wanted) or (
+                    folder.endswith(wanted) and stem not in {"python", "pythonw", "node"})
+            if hit:
+                out.append(proc)
+        return out
 
     def open_url(self, url: str) -> dict:
         parsed = urlparse(url.strip())

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (2026-12-14)
+
+- Short, clear commands ("open snapchat", "close claude", "next song", "play X on
+  spotify") go straight to the built-in rules instead of the model, which sometimes
+  refused them in plain text ("not an approved application").
+- Tool descriptions and the system prompt no longer frame apps as an approved list in
+  full access; a missing app gets "couldn't find an app called … installed".
+- `close_app` with full access closes any of your running apps by process or install
+  folder name; Windows system processes, Ollama, Tailscale and the assistant are never
+  closed.
+- The access log no longer records the Spotify sign-in code or signed file links.
+
 ## 0.3.0 (2026-12-14)
 
 - Full access now opens Microsoft Store apps (Spotify, WhatsApp, …) by name, using the

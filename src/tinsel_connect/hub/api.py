@@ -45,6 +45,20 @@ STATIC_DIR = Path(__file__).parent / "static"
 FILE_URL_TTL_S = 3600
 
 
+class RedactQuery(logging.Filter):
+    """Keep one-time codes (Spotify sign-in) out of the access log."""
+
+    SENSITIVE = ("/api/spotify/callback", "/api/files/")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            path = args[2]
+            if path.startswith(self.SENSITIVE) and "?" in path:
+                record.args = (*args[:2], path.split("?", 1)[0] + "?[redacted]", *args[3:])
+        return True
+
+
 class Hub:
     """Wires the components together. Tests build one with a fake model."""
 
@@ -145,6 +159,9 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        access = logging.getLogger("uvicorn.access")
+        if not any(isinstance(f, RedactQuery) for f in access.filters):
+            access.addFilter(RedactQuery())
         interrupted = hub.tasks.recover_after_restart()
         if interrupted:
             log.warning("Marked %d interrupted tasks as failed after restart", len(interrupted))

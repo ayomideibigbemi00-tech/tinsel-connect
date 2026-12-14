@@ -294,10 +294,14 @@ class Engine:
                 status = "online" if a["online"] else "offline"
                 lines.append(f"- {a['name']} ({info.get('platform', 'computer')}, {status})")
                 if info.get("access") == "full":
-                    lines.append("  FULL ACCESS: any installed app by name, any folder under "
-                                 "'Home', and run_shell for anything else (the user approves "
-                                 "each command).")
-                for key, label in (("projects", "projects"), ("apps", "apps"),
+                    lines.append("  FULL ACCESS: open_app and close_app work for ANY installed "
+                                 "app by name (never say an app isn't approved; call the tool "
+                                 "and report what it says), any folder under 'Home', and "
+                                 "run_shell for anything else (the user approves each "
+                                 "command).")
+                apps_label = ("apps with shortcuts (others also work)"
+                              if info.get("access") == "full" else "apps")
+                for key, label in (("projects", "projects"), ("apps", apps_label),
                                    ("commands", "approved commands"),
                                    ("roots", "approved folders")):
                     vals = info.get(key)
