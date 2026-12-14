@@ -16,6 +16,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -26,7 +27,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
 from .config import AgentConfig
@@ -99,6 +100,41 @@ def start_menu_dirs() -> list[Path]:
     return dirs
 
 
+def default_start_apps() -> list[dict]:
+    """Every app in the Start menu, Microsoft Store apps included (they have no .lnk)."""
+    if os.name != "nt":
+        return []
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    try:
+        out = subprocess.run(  # noqa: S603 - fixed command, no user input
+            [exe, "-NoProfile", "-NonInteractive", "-Command",
+             "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=20,
+            creationflags=0x08000000).stdout  # NO_WINDOW
+        data = json.loads(out or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    return [{"name": d["Name"], "appid": d["AppID"]} for d in data
+            if isinstance(d, dict) and d.get("Name") and d.get("AppID")]
+
+
+# Windows virtual-key codes for the media keys.
+MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2,
+              "volume_up": 0xAF, "volume_down": 0xAE, "mute": 0xAD}
+
+
+def default_press_key(vk: int) -> None:
+    if os.name != "nt":
+        raise ActionError("Media keys are only implemented on Windows so far.")
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.keybd_event(vk, 0, 0x1, 0)  # KEYEVENTF_EXTENDEDKEY, key down
+    user32.keybd_event(vk, 0, 0x1 | 0x2, 0)  # key up
+
+
 def default_open_url(url: str) -> None:
     import webbrowser
 
@@ -109,7 +145,9 @@ class Actions:
     def __init__(self, cfg: AgentConfig, launcher: Launcher | None = None,
                  open_url: Callable[[str], None] | None = None,
                  open_path: Callable[[str], None] | None = None,
-                 shortcut_dirs: list[Path] | None = None):
+                 shortcut_dirs: list[Path] | None = None,
+                 start_apps: Callable[[], list[dict]] | None = None,
+                 press_key: Callable[[int], None] | None = None):
         self.cfg = cfg
         roots = dict(cfg.roots)
         if cfg.full_access:
@@ -119,6 +157,9 @@ class Actions:
         self.open_url_fn = open_url or default_open_url
         self.open_path_fn = open_path or default_open_path
         self.shortcut_dirs = start_menu_dirs() if shortcut_dirs is None else shortcut_dirs
+        self.start_apps_fn = start_apps or default_start_apps
+        self.press_key = press_key or default_press_key
+        self._start_apps_cache: tuple[float, list[dict]] = (0.0, [])
         self.current_project: str | None = None
         self._state_path = cfg.data_dir / "state.json"
         with contextlib.suppress(OSError, ValueError):
@@ -128,7 +169,7 @@ class Actions:
     CAPABILITIES = ("open_project", "open_app", "close_app", "open_url", "find_files",
                     "list_folder", "read_file", "write_file", "move_file", "delete_file",
                     "organise_folder", "run_command", "screenshot", "system_info",
-                    "send_file", "lock_screen")
+                    "send_file", "lock_screen", "media_control", "open_spotify")
     FULL_ACCESS_CAPABILITIES = ("run_shell",)
 
     def capabilities(self) -> list[str]:
@@ -208,19 +249,33 @@ class Actions:
                 for lnk in base.rglob("*.lnk"):
                     if "uninstall" not in lnk.stem.lower():
                         shortcuts.setdefault(lnk.stem.lower(), lnk)
-        names = list(shortcuts)
-        match = (wanted if wanted in shortcuts else
+        store = {a["name"].lower(): a for a in self._start_apps()
+                 if "uninstall" not in a["name"].lower()}
+        names = list({*shortcuts, *store})
+        match = (wanted if wanted in names else
                  next((n for n in sorted(names, key=len) if n.startswith(wanted)), None) or
                  next((n for n in sorted(names, key=len) if wanted in n), None) or
                  next(iter(difflib.get_close_matches(wanted, names, n=1, cutoff=0.75)), None))
-        if match:
+        if match in shortcuts:
             lnk = shortcuts[match]
             return {"label": lnk.stem, "shortcut": str(lnk), "process": f"{lnk.stem}.exe"}
+        if match in store:
+            entry = store[match]
+            # Store apps start through the AppsFolder shell namespace.
+            return {"label": entry["name"], "shortcut": f"shell:AppsFolder\\{entry['appid']}",
+                    "process": f"{entry['name'].split()[0]}.exe"}
         exe = shutil.which(wanted)
         if exe:
             return {"label": Path(exe).stem, "candidates": [exe],
                     "process": Path(exe).name}
         return None
+
+    def _start_apps(self) -> list[dict]:
+        stamp, apps = self._start_apps_cache
+        if not apps or time.time() - stamp > 600:
+            apps = self.start_apps_fn()
+            self._start_apps_cache = (time.time(), apps)
+        return apps
 
     def _remember_project(self, name: str) -> None:
         self.current_project = name
@@ -245,7 +300,11 @@ class Actions:
             if path:
                 raise ActionError(f"I can open {label}, but not with a file. Open the file "
                                   "on its own and Windows will pick the app.")
-            self.open_path_fn(spec["shortcut"])
+            target = spec["shortcut"]
+            if target.startswith("shell:"):
+                self.launch(["explorer.exe", target], None)
+            else:
+                self.open_path_fn(target)
             return {"app": label, "summary": f"Opened {label}."}
         if not argv:
             self.open_url_fn(spec["url"])
@@ -623,6 +682,47 @@ class Actions:
                                  or "application/octet-stream",
                                  "data_b64": base64.b64encode(data).decode()}],
                 "summary": f"Sent {target.name} ({_human(size)}). It's in Files."}
+
+    # ---- music ----------------------------------------------------------------------
+    def media_control(self, action: str, times: int = 1) -> dict:
+        """Press a media key: works with Spotify, YouTube in a browser, and most players."""
+        key = action.strip().lower().replace(" ", "_").replace("-", "_")
+        key = {"play": "play_pause", "pause": "play_pause", "resume": "play_pause",
+               "skip": "next", "prev": "previous", "back": "previous", "louder": "volume_up",
+               "quieter": "volume_down", "unmute": "mute"}.get(key, key)
+        if key not in MEDIA_KEYS:
+            raise ActionError(f"Unknown media action '{action}'. Try: "
+                              f"{', '.join(MEDIA_KEYS)}.")
+        count = max(1, min(int(times or 1), 25 if key.startswith("volume") else 5))
+        for _ in range(count):
+            self.press_key(MEDIA_KEYS[key])
+            if count > 1:
+                time.sleep(0.05)
+        words = {"play_pause": "Pressed play/pause", "next": "Skipped to the next track",
+                 "previous": "Went back a track", "stop": "Stopped playback",
+                 "volume_up": "Turned the volume up", "volume_down": "Turned the volume down",
+                 "mute": "Toggled mute"}[key]
+        return {"action": key, "times": count, "summary": f"{words}."}
+
+    def open_spotify(self, query: str | None = None, uri: str | None = None) -> dict:
+        """Open Spotify on a search, or on a spotify: link, in the desktop app."""
+        if uri:
+            uri = uri.strip()
+            m = re.match(r"https?://open\.spotify\.com/(?:intl-\w+/)?(track|album|artist|"
+                         r"playlist|show|episode)/([A-Za-z0-9]+)", uri)
+            if m:
+                uri = f"spotify:{m.group(1)}:{m.group(2)}"
+            if not re.fullmatch(r"spotify:(track|album|artist|playlist|show|episode):"
+                                r"[A-Za-z0-9]+", uri):
+                raise ActionError("That isn't a Spotify link.")
+            self.open_path_fn(uri)
+            return {"uri": uri, "summary": "Opened it in Spotify."}
+        q = " ".join((query or "").split())
+        if not q:
+            self.open_path_fn("spotify:")
+            return {"summary": "Opened Spotify."}
+        self.open_path_fn("spotify:search:" + quote(q[:200]))
+        return {"query": q, "summary": f"Opened a Spotify search for '{q}'."}
 
     def lock_screen(self) -> dict:
         if os.name != "nt":

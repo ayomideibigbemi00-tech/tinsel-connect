@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import hmac
+import html
 import json
 import logging
 import secrets
@@ -14,8 +15,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
@@ -33,6 +35,7 @@ from .files import FileStore
 from .hub_tools import HubTools
 from .memory import CATEGORIES, MemoryStore
 from .models import ModelProvider, build_provider
+from .spotify import SpotifyClient, SpotifyError
 from .tasks import TaskService
 from .voice import Transcriber, VoiceUnavailable
 from .web import WebClient
@@ -56,7 +59,8 @@ class Hub:
         self.devices = DeviceManager(self.db, self.bus)
         self.files = FileStore(self.db, cfg.files_dir)
         self.web = web or WebClient(cfg.web_timeout_s, cfg.web_max_bytes, cfg.web_max_chars)
-        self.hub_tools = HubTools(self.memory, self.web, self.devices)
+        self.spotify = SpotifyClient(self.db)
+        self.hub_tools = HubTools(self.memory, self.web, self.devices, self.spotify)
         self.tasks = TaskService(self.db, self.bus, self.devices, self.files, self.hub_tools,
                                  cfg.default_task_timeout_s, cfg.offline_queue_s)
         self.model = model or build_provider(cfg)
@@ -123,10 +127,15 @@ class SettingsBody(BaseModel):
     trusted_tools: list[str] | None = None
     speak_replies: bool | None = None
     voice_engine: str | None = Field(default=None, pattern="^(laptop|phone)$")
+    spotify_client_id: str | None = Field(default=None, pattern="^([0-9a-f]{32})?$")
+
+
+class OriginBody(BaseModel):
+    origin: str = Field(max_length=200)
 
 
 SETTING_KEYS = ("assistant_name", "user_name", "persona", "trusted_tools", "speak_replies",
-                "voice_engine")
+                "voice_engine", "spotify_client_id")
 
 
 def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
@@ -421,6 +430,40 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
             raise HTTPException(503, f"Laptop speech-to-text failed ({exc.__class__.__name__}). "
                                      "Using the phone's recognition instead.") from exc
 
+    # ---- Spotify -------------------------------------------------------------------------
+    @app.post("/api/spotify/login")
+    async def spotify_login(body: OriginBody, dev: dict = Depends(client)):
+        try:
+            return {"url": hub.spotify.login_url(body.origin)}
+        except SpotifyError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/spotify/disconnect")
+    async def spotify_disconnect(dev: dict = Depends(client)):
+        hub.spotify.disconnect()
+        hub.db.audit(dev["id"], "spotify_disconnected")
+        return hub.spotify.status()
+
+    @app.get("/api/spotify/callback", response_class=HTMLResponse)
+    async def spotify_callback(state: str = "", code: str = "", error: str = ""):
+        # Public: Spotify redirects the browser here. The one-time state ties it to a
+        # sign-in a paired device started in the last 10 minutes.
+        if error or not code or not state:
+            message = "Spotify sign-in was cancelled."
+        else:
+            try:
+                await hub.spotify.finish_login(code[:2000], state[:200])
+                hub.db.audit("spotify", "spotify_connected")
+                message = "Spotify is connected. You can go back to the app."
+            except SpotifyError as exc:
+                message = str(exc)
+            except httpx.HTTPError:
+                message = "Couldn't reach Spotify. Try again."
+        return HTMLResponse(
+            "<!doctype html><meta name=viewport content='width=device-width'>"
+            "<title>Spotify</title><body>"
+            f"<p>{html.escape(message)}</p><p><a href='/'>Back to the app</a></p>")
+
     # ---- status and audit ----------------------------------------------------------------
     @app.get("/api/status")
     async def status(dev: dict = Depends(client)):
@@ -544,6 +587,8 @@ def _settings(hub: Hub) -> dict[str, Any]:
     out["trusted_tools"] = out["trusted_tools"] or []
     out["speak_replies"] = bool(out["speak_replies"])
     out["voice_engine"] = out["voice_engine"] or "laptop"
+    out["spotify_client_id"] = out["spotify_client_id"] or ""
+    out["spotify"] = hub.spotify.status()
     out["trustable_tools"] = [{"name": t.name, "description": t.description}
                               for t in tool_catalog.TOOLS if t.risk == tool_catalog.CONFIRM]
     return out

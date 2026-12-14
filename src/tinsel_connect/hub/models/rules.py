@@ -139,6 +139,28 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
     if re.search(r"\b(system info|battery|cpu|ram|memory usage|disk space|how is my laptop)\b", t):
         return [_call("system_info")]
 
+    m = re.match(r"(?:please )?play (?:me )?(?:some |the )?(?:(song|track|artist|album|playlist)"
+                 r" )?(.+?)(?: on (?:my )?spotify)?$", t)
+    if m and m.group(2) not in {"music", "it", "again", "something"}:
+        kind = {"song": "track"}.get(m.group(1) or "track", m.group(1) or "track")
+        if not m.group(1) and t.startswith(("play some ", "please play some ")):
+            kind = "artist"  # "play some burna boy"
+        return [_call("spotify_play", query=m.group(2), kind=kind)]
+    media = [(r"\b(pause|stop) (?:the )?(music|song|spotify|playback)\b|^pause$", "play_pause"),
+             (r"\b(resume|unpause)\b|^play(?: (?:music|it|again))?$", "play_pause"),
+             (r"^(?:next|skip)(?: (?:song|track|this(?: song)?))?$"
+              r"|\b(?:next|skip (?:this |the )?)(?:song|track)\b", "next"),
+             (r"\b(previous|last) (?:song|track)\b|\bgo back a (?:song|track)\b", "previous"),
+             (r"\b(volume up|turn (?:it|the volume|the music) up|louder)\b", "volume_up"),
+             (r"\b(volume down|turn (?:it|the volume|the music) down|quieter)\b", "volume_down"),
+             (r"\b(mute|unmute)\b", "mute")]
+    for rx, action in media:
+        if re.search(rx, t):
+            args = {"action": action}
+            if action.startswith("volume"):
+                args["times"] = 5
+            return [_call("media_control", **args)]
+
     if re.search(r"\block (?:my |the )?(?:laptop|computer|pc|screen)\b", t):
         return [_call("lock_screen")]
 

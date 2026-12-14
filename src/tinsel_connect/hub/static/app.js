@@ -674,6 +674,39 @@ function memoryCard(m) {
 }
 
 // ---------------------------------------------------------------- settings
+function spotifyCard(s) {
+  const sp = s.spotify || {};
+  const redirect = `${location.origin}/api/spotify/callback`;
+  const idInput = el("input", { type: "text", maxlength: "32", placeholder: "Client ID (32 characters)", autocomplete: "off", spellcheck: "false" });
+  idInput.value = s.spotify_client_id || "";
+  const connect = async () => {
+    const id = idInput.value.trim().toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(id)) { toast("Paste the 32-character Client ID from your Spotify app.", true); return; }
+    try {
+      state.settings = await api("/api/settings", { method: "PUT", body: { spotify_client_id: id } });
+      const out = await api("/api/spotify/login", { method: "POST", body: { origin: location.origin } });
+      location.href = out.url;
+    } catch (ex) { toast(ex.message, true); }
+  };
+  const disconnect = async () => {
+    try {
+      await api("/api/spotify/disconnect", { method: "POST" });
+      state.settings = await api("/api/settings");
+      renderPage();
+    } catch (ex) { toast(ex.message, true); }
+  };
+  return el("div", { class: "card" },
+    el("p", { class: "muted small", text: sp.connected
+      ? "Connected. Ask things like \"play Essence by Wizkid\" or \"play some Burna Boy\". Needs Premium."
+      : "Needs Spotify Premium. One-time setup: at developer.spotify.com, open the Dashboard, create an app (tick Web API), add the redirect URI below, then copy its Client ID here and tap Connect." }),
+    el("label", { class: "field" }, el("span", { text: "Redirect URI to add in your Spotify app" }),
+      el("code", { class: "small", text: redirect })),
+    el("label", { class: "field" }, el("span", { text: "Client ID" }), idInput),
+    el("div", { class: "btn-row" },
+      el("button", { class: "btn primary", type: "button", onclick: connect }, sp.connected ? "Reconnect Spotify" : "Connect Spotify"),
+      sp.connected ? el("button", { class: "btn ghost", type: "button", onclick: disconnect }, "Disconnect") : null));
+}
+
 function renderSettings(main) {
   const s = state.settings;
   const name = el("input", { type: "text", maxlength: "30" }); name.value = s.assistant_name || "Lumen";
@@ -707,6 +740,8 @@ function renderSettings(main) {
   el("div", { class: "card" },
     el("label", { class: "field" }, el("span", { text: "Speech recognition" }), engine),
     el("label", { class: "switch" }, speakBox, el("span", { text: "Read replies aloud" }))),
+  el("h3", { text: "Spotify" }),
+  spotifyCard(s),
   el("h3", { text: "Trusted actions" }),
   el("div", { class: "card" },
     el("p", { class: "muted small", text: "These normally ask first. Tick one to let it run without asking. Deleting and overwriting files always ask." }),

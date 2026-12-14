@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (2026-12-14)
+
+- Full access now opens Microsoft Store apps (Spotify, WhatsApp, …) by name, using the
+  Start menu list (`Get-StartApps`) and `shell:AppsFolder`.
+- `media_control`: play/pause, next, previous, volume and mute through media keys.
+- `open_spotify`: opens the Spotify app on a search or link.
+- `spotify_play` (Spotify Premium): plays a song, artist, album or playlist by name via
+  the Spotify Web API with PKCE sign-in (Settings → Spotify), waking the laptop's Spotify
+  if nothing is playing.
+- Rules parser: "play X on spotify", "play some <artist>", "pause the music", "next song",
+  "turn the volume up".
+
 ## 0.2.0 (2026-12-14)
 
 - **Full access** (agent `access: "full"`, now the default; `"limited"` restores the old

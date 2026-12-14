@@ -103,6 +103,15 @@ TOOLS: list[Tool] = [
     Tool("send_file", "Send a file from a device to the user's other devices (shows in Files).",
          _obj({"path": {**_S, "description": PATH_HELP}, "device": _DEVICE}, ["path"]), "device"),
     Tool("lock_screen", "Lock the device's screen.", _obj({"device": _DEVICE}), "device"),
+    Tool("media_control",
+         "Press a media key on the laptop: play_pause, next, previous, stop, volume_up, "
+         "volume_down or mute. Works with Spotify and most players.",
+         _obj({"action": {"type": "string", "enum": ["play_pause", "next", "previous", "stop",
+                                                      "volume_up", "volume_down", "mute"]},
+               "times": {"type": "integer", "description": "Repeat count, e.g. 5 for volume"},
+               "device": _DEVICE}, ["action"]), "device"),
+    Tool("open_spotify", "Open the Spotify app on the laptop, optionally on a search.",
+         _obj({"query": _S, "device": _DEVICE}), "device"),
     # ---- hub tools -------------------------------------------------------------------
     Tool("web_search", "Search the web (free, no account). Returns titles, links, snippets.",
          _obj({"query": _S, "limit": {"type": "integer"}}, ["query"]), "hub"),
@@ -112,6 +121,12 @@ TOOLS: list[Tool] = [
          _obj({"url": _S, "selector": _S, "save": {"type": "boolean",
                "description": "Also save the page text to searchable knowledge"}}, ["url"]),
          "hub"),
+    Tool("spotify_play",
+         "Play a song, artist, album or playlist on the user's Spotify (Premium) by name or "
+         "Spotify link. If it says Spotify isn't open, call open_app 'spotify' then retry.",
+         _obj({"query": {**_S, "description": "e.g. 'Essence Wizkid' or a Spotify link"},
+               "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"],
+                        "description": "Default track"}}, ["query"]), "hub"),
     Tool("remember", "Save a fact to long-term memory (no passwords or secrets).",
          _obj({"content": _S,
                "category": {"type": "string",
