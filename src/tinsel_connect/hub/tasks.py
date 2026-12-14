@@ -56,6 +56,9 @@ def describe(tool: str, params: dict) -> str:
                 f" {p.get('folder')}"
         case "run_command":
             return f"Run '{p.get('name')}'" + (f" in {p['project']}" if p.get("project") else "")
+        case "run_shell":
+            where = f" in {p['folder']}" if p.get("folder") else ""
+            return f"Run PowerShell{where}: {p.get('command')}"
         case "screenshot":
             return "Take a screenshot"
         case "system_info":
@@ -97,7 +100,8 @@ class TaskService:
                device_id: str | None = None, timeout_s: float | None = None) -> dict:
         tid = new_id("task")
         t = now()
-        timeout_s = timeout_s or (600.0 if tool == "run_command" else self.default_timeout_s)
+        timeout_s = timeout_s or {"run_command": 600.0, "run_shell": 1800.0}.get(
+            tool, self.default_timeout_s)
         self.db.execute(
             "INSERT INTO tasks(id, conversation_id, tool_call_id, device_id, tool, params_json, "
             "risk, summary, status, timeout_s, created_at, updated_at) "

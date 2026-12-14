@@ -20,7 +20,8 @@ SAFE, CONFIRM, ALWAYS = "safe", "confirm", "always_confirm"
 
 PATH_HELP = (
     "Paths start with an approved folder name, e.g. 'Downloads', 'Documents/notes.txt', "
-    "'Desktop', 'Projects/tinsel', 'Research/topic.md'."
+    "'Desktop', 'Projects/tinsel', 'Research/topic.md'. With full access, 'Home/...' "
+    "reaches anywhere in the user's profile."
 )
 
 
@@ -87,6 +88,14 @@ TOOLS: list[Tool] = [
          _obj({"name": {**_S, "description": "Approved command name, e.g. 'tests', 'lint'"},
                "project": {**_S, "description": "Project to run it in"},
                "device": _DEVICE}, ["name"]), "device", CONFIRM),
+    Tool("run_shell",
+         "Run a PowerShell command on the laptop as the user (full access only). Use it for "
+         "anything the other tools can't do: installing apps with winget, changing settings, "
+         "git, scripts. Prefer a specific tool when one fits. The user approves every command.",
+         _obj({"command": {**_S, "description": "PowerShell command text"},
+               "folder": {**_S, "description": "Working folder. " + PATH_HELP},
+               "timeout_s": {"type": "integer", "description": "Seconds, default 300"},
+               "device": _DEVICE}, ["command"]), "device", ALWAYS),
     Tool("screenshot", "Take a screenshot of the device's screen and show it to the user.",
          _obj({"device": _DEVICE}), "device"),
     Tool("system_info", "Report CPU, memory, disk, battery and uptime of a device.",

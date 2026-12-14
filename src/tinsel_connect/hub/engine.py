@@ -34,7 +34,10 @@ from .tasks import TaskService
 
 log = logging.getLogger(__name__)
 
-UNTRUSTED_SOURCES = {"web_fetch", "web_search", "read_file"}
+# What each tool's output can carry: "web" (instructions planted by others) and/or
+# "private" (the user's own data, which must not leave without asking).
+UNTRUSTED_SOURCES = {"web_fetch": {"web"}, "web_search": {"web"}, "read_file": {"private"},
+                     "run_shell": {"web", "private"}}
 READ_ONLY = {"web_search", "web_fetch", "recall", "activity", "list_devices", "find_files",
              "list_folder", "read_file", "system_info", "screenshot"}
 EGRESS = {"web_fetch", "web_search", "open_url"}
@@ -147,7 +150,7 @@ class Engine:
                     continue
                 self._save_result(cid, call, result)
                 if call["name"] in UNTRUSTED_SOURCES and result.get("ok"):
-                    taint.add("web" if call["name"] != "read_file" else "private")
+                    taint |= UNTRUSTED_SOURCES[call["name"]]
             if waiting:
                 return "waiting_approval"
             self._status(cid, "thinking")
@@ -290,6 +293,10 @@ class Engine:
                 info = a["info"] or {}
                 status = "online" if a["online"] else "offline"
                 lines.append(f"- {a['name']} ({info.get('platform', 'computer')}, {status})")
+                if info.get("access") == "full":
+                    lines.append("  FULL ACCESS: any installed app by name, any folder under "
+                                 "'Home', and run_shell for anything else (the user approves "
+                                 "each command).")
                 for key, label in (("projects", "projects"), ("apps", "apps"),
                                    ("commands", "approved commands"),
                                    ("roots", "approved folders")):
@@ -334,7 +341,7 @@ def _taint(history: list[dict]) -> set[str]:
         if m["role"] == "user":
             break
         if m["role"] == "tool" and m["name"] in UNTRUSTED_SOURCES and '"ok": true' in m["content"]:
-            taint.add("private" if m["name"] == "read_file" else "web")
+            taint |= UNTRUSTED_SOURCES[m["name"]]
     return taint
 
 
@@ -365,6 +372,11 @@ def compact_tool_content(name: str, content: str) -> str:
         return _untrusted(json.dumps({"ok": True, "summary": data.get("summary"),
                                       "query": data.get("query"),
                                       "results": data.get("results", [])[:8]},
+                                     ensure_ascii=False))
+    if name == "run_shell" and data.get("ok"):
+        return _untrusted(json.dumps({"ok": True, "summary": data.get("summary"),
+                                      "exit_code": data.get("exit_code"),
+                                      "output_tail": (data.get("output_tail") or "")[-3000:]},
                                      ensure_ascii=False))
     if name == "read_file" and data.get("ok"):
         return _untrusted(json.dumps({"ok": True, "summary": data.get("summary"),

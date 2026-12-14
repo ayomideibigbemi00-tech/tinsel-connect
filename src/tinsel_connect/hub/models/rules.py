@@ -67,6 +67,12 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
     """Return tool calls for a recognised command, a direct reply, or None."""
     t = " ".join(text.lower().split()).rstrip(".!?")
 
+    # "powershell: winget install vlc" or "run command: git pull" (case kept as typed).
+    m = re.match(r"\s*(?:powershell|ps|run command|run shell)\s*:\s*(.+)", text,
+                 re.IGNORECASE | re.DOTALL)
+    if m and m.group(1).strip():
+        return [_call("run_shell", command=m.group(1).strip())]
+
     project = _project_in(t)
     if project and re.search(r"\bopen\b", t):
         if re.search(r"\b(vs ?code|visual studio code)\b", t):

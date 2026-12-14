@@ -101,7 +101,7 @@ main { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 .row .grow { flex: 1; min-width: 0; }
 .muted { color: var(--muted); font-size: 13px; }
 .small { font-size: 12px; }
-.title { font-weight: 600; }
+.title { font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill {
   display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600;

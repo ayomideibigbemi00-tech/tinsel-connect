@@ -41,9 +41,14 @@ class Sandbox:
                                  f"{', '.join(self.root_names())}.")
             candidate = root / rest if rest else root
         resolved = Path(os.path.realpath(candidate))
-        if not any(self._inside(resolved, Path(os.path.realpath(r))) for r in self.roots.values()):
+        containing = [r for r in (Path(os.path.realpath(r)) for r in self.roots.values())
+                      if self._inside(resolved, r)]
+        if not containing:
             raise PathDenied("That location is outside the approved folders.")
-        for part in resolved.parts:
+        # Check the deny list below the root, so a root that itself sits under a denied
+        # name (e.g. a folder inside AppData) still works, while Home/AppData does not.
+        root = max(containing, key=lambda r: len(r.parts))
+        for part in resolved.relative_to(root).parts:
             low = part.lower()
             if any(fnmatch.fnmatch(low, pat) for pat in self.deny):
                 raise PathDenied("That file is on the private deny list (keys, passwords, "
