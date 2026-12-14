@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (2026-12-14)
+
+- `close_app` closes an app's windows first, like clicking X, and only terminates
+  processes when it has no windows. Installed web apps (Snapchat from the Store runs
+  inside Edge) are matched by window title; ordinary browser tabs are never closed.
+- Claude Code and Tinsel Connect's own processes are never terminated by name.
+
 ## 0.3.1 (2026-12-14)
 
 - Short, clear commands ("open snapchat", "close claude", "next song", "play X on

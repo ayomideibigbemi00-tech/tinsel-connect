@@ -267,3 +267,34 @@ def test_close_never_touches_windows_or_others(full_actions, procs):
 def test_limited_mode_close_needs_an_approved_app(actions, procs):
     with pytest.raises(ActionError, match="not an approved app"):
         actions.close_app("claude")
+
+
+def test_web_app_closes_by_window_title(full_actions, procs, monkeypatch):
+    import psutil
+
+    procs.append(FakeProc(300, "msedge.exe", "C:/Program Files/Microsoft/Edge/msedge.exe"))
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: procs)
+    closed = []
+    full_actions.list_windows = lambda: [(1, 300, "Snapchat"),
+                                         (2, 300, "Snapchat - Profile 1 - Microsoft Edge"),
+                                         (3, 103, "Spotify Premium")]
+    full_actions.close_window = closed.append
+    assert full_actions.close_app("snapchat")["summary"] == "Closed snapchat (1 window)."
+    assert closed == [1]  # the browser tab window is left alone
+    assert not any(p.terminated for p in procs)
+
+
+def test_app_windows_close_gently_before_terminating(full_actions, procs):
+    closed = []
+    full_actions.list_windows = lambda: [(7, 101, "Claude")]
+    full_actions.close_window = closed.append
+    out = full_actions.close_app("claude")
+    assert closed == [7] and out["closed_windows"] == 1
+    assert not any(p.terminated for p in procs)
+
+
+def test_claude_code_sessions_are_never_terminated(full_actions, procs):
+    procs.append(FakeProc(400, "claude.exe",
+                          "C:/Users/U/AppData/Local/Claude-Data/x/claude-code/2.1/claude.exe"))
+    full_actions.close_app("claude")
+    assert [p.pid for p in procs if p.terminated] == [101, 102]
