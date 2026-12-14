@@ -319,7 +319,7 @@ async function toggleVoice() {
     v.recorder = null;
     renderComposer();
     const blob = new Blob(v.chunks, { type: rec.mimeType || type || "audio/mp4" });
-    if (blob.size < 1000) { toast("That was too short. Hold the mic a little longer.", true); return; }
+    if (blob.size < 1000) { toast("That was too short. Tap the mic, speak, then tap again.", true); return; }
     toast("Transcribing…");
     try {
       const out = await api("/api/voice/transcribe", { method: "POST", body: blob, headers: { "Content-Type": blob.type } });
