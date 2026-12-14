@@ -45,7 +45,8 @@ def full_actions(full_cfg, launched, shortcuts):
     return Actions(full_cfg, launcher=lambda argv, cwd: launched.append(argv),
                    open_url=lambda url: launched.append(["browser", url]),
                    open_path=lambda p: launched.append(["open", p]),
-                   shortcut_dirs=[shortcuts], start_apps=lambda: [])
+                   shortcut_dirs=[shortcuts], start_apps=lambda: [],
+                   list_windows=lambda: [], close_window=lambda h: None)
 
 
 def test_limited_mode_has_no_shell_and_no_home(actions):
