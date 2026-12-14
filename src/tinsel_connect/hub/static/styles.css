@@ -199,3 +199,4 @@ pre.out { white-space: pre-wrap; font-size: 12px; background: var(--surface-2); 
 .chips button { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
 .chips button[aria-pressed="true"] { background: var(--accent); color: #fff; border-color: transparent; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+code { overflow-wrap: anywhere; }

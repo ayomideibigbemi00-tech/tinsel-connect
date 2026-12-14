@@ -106,3 +106,15 @@ the model stays loaded after use; default 5 minutes), `ollama_num_ctx`, `port`,
 | Agent shows offline right after pairing, log says the token was rejected | The pairing went into a different hub database. Run `tinsel-hub` and `tinsel-agent` commands from a normal PowerShell window as your own user (tools that sandbox `%LOCALAPPDATA%` write elsewhere), then pair again |
 | Laptop keeps dropping offline | Set Windows "sleep when plugged in" to Never; Lumen can't act while the laptop sleeps |
 | Logs | `%LOCALAPPDATA%\TinselConnect\hub.log` and `…\agent\agent.log` |
+
+## Spotify (optional, needs Premium)
+
+1. Sign in at developer.spotify.com, open the Dashboard and create an app. Tick
+   **Web API**. As the redirect URI, add the one shown in Lumen's Settings → Spotify
+   (for ETA-01: `https://eta-01.tail48612b.ts.net/api/spotify/callback`).
+2. Copy the app's **Client ID** (not the secret) into Settings → Spotify and tap
+   **Connect Spotify**, then approve on Spotify's page.
+3. If Spotify says your account isn't registered for the app, add your Spotify email
+   under the app's **User Management**.
+
+Without Premium, media keys (`pause`, `next song`, volume) and opening Spotify still work.

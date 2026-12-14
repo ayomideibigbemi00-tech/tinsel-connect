@@ -156,3 +156,57 @@ def test_unknown_access_value_falls_back_to_limited(tmp_path):
     cfg = load_agent_config(tmp_path)
     assert cfg.access == "limited"
     assert "appdata" in cfg.deny_patterns and ".ssh" in cfg.deny_patterns
+
+
+# ---- Store apps, media keys, Spotify -------------------------------------------------
+def test_store_apps_open_through_apps_folder(full_cfg, launched, tmp_path):
+    acts = Actions(full_cfg, launcher=lambda argv, cwd: launched.append(argv),
+                   open_path=lambda p: launched.append(["open", p]), shortcut_dirs=[],
+                   start_apps=lambda: [{"name": "Spotify",
+                                        "appid": "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"},
+                                       {"name": "WhatsApp", "appid": "5319275A.WhatsApp!App"}])
+    assert acts.open_app("spotify")["summary"] == "Opened Spotify."
+    assert launched[-1] == ["explorer.exe",
+                            "shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"]
+    acts.open_app("whatsapp")
+    assert launched[-1][1].endswith("5319275A.WhatsApp!App")
+
+
+def test_media_keys(actions):
+    pressed = []
+    actions.press_key = pressed.append
+    assert actions.media_control("pause")["action"] == "play_pause"
+    actions.media_control("volume_up", times=3)
+    assert pressed == [0xB3, 0xAF, 0xAF, 0xAF]
+    with pytest.raises(ActionError):
+        actions.media_control("explode")
+
+
+def test_open_spotify_uses_uri(actions):
+    opened = []
+    actions.open_path_fn = opened.append
+    actions.open_spotify(query="essence wizkid")
+    actions.open_spotify(uri="https://open.spotify.com/track/1xznGGDReH1oQq0xzbwXa3?si=x")
+    assert opened == ["spotify:search:essence%20wizkid", "spotify:track:1xznGGDReH1oQq0xzbwXa3"]
+    with pytest.raises(ActionError):
+        actions.open_spotify(uri="javascript:alert(1)")
+
+
+@pytest.mark.parametrize("text,tool,args", [
+    ("play Essence by Wizkid on spotify", "spotify_play", {"query": "essence by wizkid",
+                                                           "kind": "track"}),
+    ("play some burna boy", "spotify_play", {"query": "burna boy", "kind": "artist"}),
+    ("play playlist afrobeats hits", "spotify_play", {"query": "afrobeats hits",
+                                                      "kind": "playlist"}),
+    ("pause the music", "media_control", {"action": "play_pause"}),
+    ("next song", "media_control", {"action": "next"}),
+    ("turn the volume up", "media_control", {"action": "volume_up", "times": 5}),
+])
+def test_rules_music(text, tool, args):
+    (call,) = parse_command(text)
+    assert call.name == tool and call.arguments == args
+
+
+def test_rules_next_does_not_hijack_questions():
+    out = parse_command("what's next on my list")
+    assert not (isinstance(out, list) and out and out[0].name == "media_control")

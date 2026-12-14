@@ -4,16 +4,21 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import httpx
+
 from .devices import DeviceManager
 from .memory import MemoryStore
+from .spotify import SpotifyClient, SpotifyError
 from .web import WebClient, WebError
 
 
 class HubTools:
-    def __init__(self, memory: MemoryStore, web: WebClient, devices: DeviceManager):
+    def __init__(self, memory: MemoryStore, web: WebClient, devices: DeviceManager,
+                 spotify: SpotifyClient | None = None):
         self.memory = memory
         self.web = web
         self.devices = devices
+        self.spotify = spotify
 
     async def run(self, name: str, params: dict) -> dict:
         handler = getattr(self, f"_{name}", None)
@@ -48,6 +53,16 @@ class HubTools:
             summary += ", saved to knowledge"
         return {"ok": True, "untrusted": True, **page, "saved_document": saved,
                 "summary": summary + f". Starts: {preview}"}
+
+    async def _spotify_play(self, query: str, kind: str = "track") -> dict:
+        if self.spotify is None:
+            return {"ok": False, "error": "Spotify isn't set up on this hub."}
+        try:
+            return {"ok": True, **await self.spotify.play(query, kind)}
+        except SpotifyError as exc:
+            return {"ok": False, "error": str(exc)}
+        except httpx.HTTPError as exc:
+            return {"ok": False, "error": f"Couldn't reach Spotify ({exc.__class__.__name__})."}
 
     async def _remember(self, content: str, category: str = "personal",
                         project: str | None = None) -> dict:

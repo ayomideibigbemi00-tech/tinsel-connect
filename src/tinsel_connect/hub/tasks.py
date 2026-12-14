@@ -59,6 +59,12 @@ def describe(tool: str, params: dict) -> str:
         case "run_shell":
             where = f" in {p['folder']}" if p.get("folder") else ""
             return f"Run PowerShell{where}: {p.get('command')}"
+        case "media_control":
+            return f"Media key: {str(p.get('action', '')).replace('_', ' ')}"
+        case "open_spotify":
+            return "Open Spotify" + (f" on '{p['query']}'" if p.get("query") else "")
+        case "spotify_play":
+            return f"Play {p.get('query')} on Spotify"
         case "screenshot":
             return "Take a screenshot"
         case "system_info":
