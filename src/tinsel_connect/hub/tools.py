@@ -50,11 +50,15 @@ TOOLS: list[Tool] = [
          _obj({"project": {**_S, "description": "Project name, e.g. 'tinsel'"},
                "app": {**_S, "description": "Editor app name, default 'vscode'"},
                "device": _DEVICE}, ["project"]), "device"),
-    Tool("open_app", "Open an approved application, optionally with an approved file/folder.",
-         _obj({"app": {**_S, "description": "App name, e.g. 'vscode', 'notepad', 'browser'"},
+    Tool("open_app",
+         "Open an application on the laptop by name, optionally with a file or folder. With "
+         "full access any installed app works (Snapchat, Spotify, WhatsApp, Word, ...): call "
+         "it and let the laptop say if the app isn't installed.",
+         _obj({"app": {**_S, "description": "App name as the user said it, e.g. 'snapchat'"},
                "path": {**_S, "description": "Optional file or folder to open. " + PATH_HELP},
                "device": _DEVICE}, ["app"]), "device"),
-    Tool("close_app", "Close an approved application.",
+    Tool("close_app", "Close a running application on the laptop by name (e.g. 'claude', "
+         "'spotify'). The laptop finds its processes; never refuse before trying.",
          _obj({"app": _S, "device": _DEVICE}, ["app"]), "device", CONFIRM),
     Tool("open_url", "Open a web page in the laptop's browser.",
          _obj({"url": _S, "device": _DEVICE}, ["url"]), "device"),

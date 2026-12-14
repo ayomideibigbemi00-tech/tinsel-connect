@@ -140,7 +140,7 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
         return [_call("system_info")]
 
     m = re.match(r"(?:please )?play (?:me )?(?:some |the )?(?:(song|track|artist|album|playlist)"
-                 r" )?(.+?)(?: on (?:my )?spotify)?$", t)
+                 r" )?(.+?)(?: on (?:my )?spotify)?(?: on my (?:laptop|computer|pc))?$", t)
     if m and m.group(2) not in {"music", "it", "again", "something"}:
         kind = {"song": "track"}.get(m.group(1) or "track", m.group(1) or "track")
         if not m.group(1) and t.startswith(("play some ", "please play some ")):
@@ -166,6 +166,12 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
 
     if re.search(r"\b(my devices|which devices|devices online|is my laptop (?:on|online))\b", t):
         return [_call("list_devices")]
+
+    m = re.match(r"(?:please )?(?:close|quit|exit|kill) (?:the )?([\w\. ]+?)(?: app)?"
+                 r"(?: on my (?:laptop|computer|pc))?$", t)
+    if m and m.group(1) not in {"it", "this", "that", "window", "the window"}:
+        name = m.group(1).strip()
+        return [_call("close_app", app=_APP_ALIASES.get(name, name))]
 
     m = re.search(r"\bopen (?:up )?(?:the )?([\w\. ]+?)(?: on my (?:laptop|computer|pc))?$", t)
     if m:

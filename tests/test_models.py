@@ -53,7 +53,34 @@ async def test_fallback_uses_rules_when_ollama_down():
 
     p = FallbackProvider(OllamaProvider("http://x", "m", transport=httpx.MockTransport(boom)),
                          RulesProvider())
-    out = await p.chat([{"role": "user", "content": "take a screenshot"}],
+    out = await p.chat([{"role": "user", "content": "take a screenshot and then tell me"}],
                        [{"name": "screenshot"}])
     assert out.tool_calls[0].name == "screenshot" and out.provider == "rules"
     assert "fallback_reason" in out.stats
+
+
+async def test_short_commands_skip_a_model_that_refuses():
+    from tinsel_connect.hub.models.base import ModelReply
+    from tinsel_connect.hub.models.fallback import FallbackProvider
+
+    class Refuser:
+        name = "refuser"
+
+        async def chat(self, messages, tools):
+            return ModelReply(content="Snapchat is not an approved application.")
+
+    p = FallbackProvider(Refuser(), RulesProvider())
+    tools = [{"name": "open_app"}, {"name": "close_app"}, {"name": "media_control"}]
+    for text, tool, app in [("Open Snapchat", "open_app", "snapchat"),
+                            ("Close Claude", "close_app", "claude"),
+                            ("open snapchat on my laptop", "open_app", "snapchat")]:
+        out = await p.chat([{"role": "user", "content": text}], tools)
+        assert out.tool_calls[0].name == tool and out.tool_calls[0].arguments["app"] == app
+    # Longer or compound requests still go to the model.
+    out = await p.chat([{"role": "user", "content": "open snapchat and message my brother"}],
+                       tools)
+    assert out.content and not out.tool_calls
+    # After a tool result, the model writes the reply as usual.
+    out = await p.chat([{"role": "user", "content": "open snapchat"},
+                        {"role": "tool", "name": "open_app", "content": "{}"}], tools)
+    assert out.content

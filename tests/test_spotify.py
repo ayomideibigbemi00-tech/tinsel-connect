@@ -129,3 +129,15 @@ def test_api_settings_and_login(tmp_path):
         bad = c.get("/api/spotify/callback?state=forged&code=x")
         assert "expired" in bad.text
         assert "_spotify_tokens" not in c.get("/api/settings").text
+
+
+def test_access_log_redacts_callback_code():
+    import logging
+
+    from tinsel_connect.hub.api import RedactQuery
+
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                            ("1.2.3.4", "GET", "/api/spotify/callback?code=SECRET&state=x",
+                             "1.1", 200), None)
+    RedactQuery().filter(rec)
+    assert "SECRET" not in rec.getMessage() and "[redacted]" in rec.getMessage()

@@ -79,7 +79,7 @@ def test_full_mode_opens_installed_apps_by_name(full_actions, launched):
     assert launched[-1][0] == "open" and launched[-1][1].endswith("Spotify.lnk")
     full_actions.open_app("visual studio")
     assert launched[-1][1].endswith("Visual Studio Code.lnk")
-    with pytest.raises(ActionError, match="not an approved app"):
+    with pytest.raises(ActionError, match="couldn't find an app called"):
         full_actions.open_app("no such thing at all")
     with pytest.raises(ActionError):
         full_actions.open_app("..\\..\\evil")
@@ -196,6 +196,9 @@ def test_open_spotify_uses_uri(actions):
     ("play Essence by Wizkid on spotify", "spotify_play", {"query": "essence by wizkid",
                                                            "kind": "track"}),
     ("play some burna boy", "spotify_play", {"query": "burna boy", "kind": "artist"}),
+    ("Play ghetto love story on my Spotify on my laptop", "spotify_play",
+     {"query": "ghetto love story", "kind": "track"}),
+    ("close spotify", "close_app", {"app": "spotify"}),
     ("play playlist afrobeats hits", "spotify_play", {"query": "afrobeats hits",
                                                       "kind": "playlist"}),
     ("pause the music", "media_control", {"action": "play_pause"}),
@@ -210,3 +213,57 @@ def test_rules_music(text, tool, args):
 def test_rules_next_does_not_hijack_questions():
     out = parse_command("what's next on my list")
     assert not (isinstance(out, list) and out and out[0].name == "media_control")
+
+
+CLAUDE_EXE = "C:/Users/U/AppData/Local/AnthropicClaude/app-1/claude.exe"
+
+
+class FakeProc:
+    def __init__(self, pid, name, exe="", user="me"):
+        self.pid = pid
+        self.info = {"name": name, "exe": exe, "username": user}
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+
+@pytest.fixture
+def procs(monkeypatch):
+    import psutil
+
+    running = [
+        FakeProc(101, "claude.exe", CLAUDE_EXE),
+        FakeProc(102, "claude.exe", CLAUDE_EXE),
+        FakeProc(103, "Spotify.exe", "C:/Program Files/WindowsApps/SpotifyAB/Spotify.exe"),
+        FakeProc(104, "explorer.exe"),
+        FakeProc(105, "claude.exe", user="someone-else"),
+        FakeProc(106, "python.exe", "C:/Users/U/Projects/claude/python.exe"),
+    ]
+
+    class Me:
+        def username(self):
+            return "me"
+
+        def parents(self):
+            return []
+
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: running)
+    monkeypatch.setattr(psutil, "Process", lambda *a: Me())
+    return running
+
+
+def test_full_mode_closes_any_running_app(full_actions, procs):
+    out = full_actions.close_app("Claude")
+    assert out["closed"] == 2 and out["summary"].lower() == "closed claude (2 processes)."
+    assert [p.pid for p in procs if p.terminated] == [101, 102]
+
+
+def test_close_never_touches_windows_or_others(full_actions, procs):
+    assert "wasn't running" in full_actions.close_app("explorer")["summary"]
+    assert not any(p.terminated for p in procs)
+
+
+def test_limited_mode_close_needs_an_approved_app(actions, procs):
+    with pytest.raises(ActionError, match="not an approved app"):
+        actions.close_app("claude")
