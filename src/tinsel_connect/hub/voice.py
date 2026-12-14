@@ -9,10 +9,13 @@ recognition, and says so.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import tempfile
 import threading
 import time
+
+log = logging.getLogger(__name__)
 
 
 class VoiceUnavailable(Exception):
@@ -20,11 +23,14 @@ class VoiceUnavailable(Exception):
 
 
 class Transcriber:
-    def __init__(self, model_name: str = "base.en", device: str = "auto", idle_unload_s: int = 300):
+    def __init__(self, model_name: str = "base.en", device: str = "cpu", idle_unload_s: int = 300):
         self.model_name = model_name
         self.device = device
         self.idle_unload_s = idle_unload_s
         self._model = None
+        self._device = ""
+        # English-only models (*.en) skip language detection; others detect it.
+        self._language = "en" if model_name.endswith(".en") else None
         self._lock = threading.Lock()
         self._last_used = 0.0
 
@@ -36,19 +42,29 @@ class Transcriber:
             return False
         return True
 
-    def _load(self):
+    def _load(self, force_cpu: bool = False):
+        if force_cpu and self._model is not None and self._device != "cpu":
+            self._model = None
         if self._model is None:
             try:
                 from faster_whisper import WhisperModel
             except ImportError as exc:
                 raise VoiceUnavailable("faster-whisper is not installed on the laptop") from exc
             compute = "int8"
-            device = self.device
+            device = "cpu" if force_cpu else self.device
             if device == "auto":
                 device = "cuda" if _has_cuda() else "cpu"
             if device == "cuda":
                 compute = "int8_float16"
-            self._model = WhisperModel(self.model_name, device=device, compute_type=compute)
+            try:
+                self._model = WhisperModel(self.model_name, device=device, compute_type=compute)
+            except Exception as exc:  # noqa: BLE001 - e.g. missing cuDNN/cuBLAS DLLs
+                if device == "cpu":
+                    raise VoiceUnavailable(f"Couldn't load the speech model: {exc}") from exc
+                log.warning("Whisper on %s failed (%s); using the CPU", device, exc)
+                self._model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
+                device = "cpu"
+            self._device = device
         return self._model
 
     def _transcribe_sync(self, audio: bytes, suffix: str) -> dict:
@@ -59,8 +75,16 @@ class Transcriber:
             try:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(audio)
-                segments, info = model.transcribe(path, beam_size=1, vad_filter=True)
-                text = " ".join(s.text.strip() for s in segments).strip()
+                try:
+                    text, info = _run(model, path, self._language)
+                except RuntimeError as exc:
+                    if self._device == "cpu":
+                        raise
+                    # GPU libraries can fail at first use rather than at load time.
+                    log.warning("Whisper on %s failed (%s); retrying on the CPU",
+                                self._device, exc)
+                    model = self._load(force_cpu=True)
+                    text, info = _run(model, path, self._language)
             finally:
                 os.unlink(path)
             self._last_used = time.time()
@@ -79,6 +103,11 @@ class Transcriber:
                 self._model = None
             return True
         return False
+
+
+def _run(model, path: str, language: str | None):
+    segments, info = model.transcribe(path, beam_size=1, vad_filter=True, language=language)
+    return " ".join(s.text.strip() for s in segments).strip(), info
 
 
 def _has_cuda() -> bool:

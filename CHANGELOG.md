@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2 (2026-12-14)
+
+- Fix: laptop voice failed on every recording ("unable to transcribe"). PyAV 19 removed an
+  argument that faster-whisper 1.2.1 still passes; the voice extra now pins `av<19`.
+- Speech-to-text runs on the CPU by default (the GPU holds the language model); if a GPU
+  is chosen and its libraries are missing, it falls back to the CPU.
+- If laptop transcription fails for any reason, the hub returns 503 and the app switches to
+  the phone's own recognition for the session; short recordings now say so.
+
 ## 0.1.1 (2026-12-13)
 
 - Default model is now `gemma4:e4b`, chosen by benchmark on ETA-01.
