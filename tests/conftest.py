@@ -97,7 +97,8 @@ def launched():
 @pytest.fixture
 def actions(agent_cfg, launched) -> Actions:
     return Actions(agent_cfg, launcher=lambda argv, cwd: launched.append(argv),
-                   open_url=lambda url: launched.append(["browser", url]))
+                   open_url=lambda url: launched.append(["browser", url]),
+                   list_windows=lambda: [], close_window=lambda h: None)
 
 
 def make_hub(tmp_path: Path, model=None, **cfg_kwargs) -> Hub:

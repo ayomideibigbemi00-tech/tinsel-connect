@@ -135,6 +135,42 @@ def default_press_key(vk: int) -> None:
     user32.keybd_event(vk, 0, 0x1 | 0x2, 0)  # key up
 
 
+def default_list_windows() -> list[tuple[int, int, str]]:
+    """Visible top-level windows as (handle, process id, title). Windows only."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found: list[tuple[int, int, str]] = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):  # GW_OWNER
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                found.append((int(hwnd), int(pid.value), buf.value))
+        return True
+
+    user32.EnumWindows(proto(visit), 0)
+    return found
+
+
+def default_close_window(hwnd: int) -> None:
+    """Ask a window to close, like clicking its X (the app can save or refuse)."""
+    import ctypes
+
+    ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+
+
+BROWSERS = {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe"}
+
+
 def default_open_url(url: str) -> None:
     import webbrowser
 
@@ -147,7 +183,9 @@ class Actions:
                  open_path: Callable[[str], None] | None = None,
                  shortcut_dirs: list[Path] | None = None,
                  start_apps: Callable[[], list[dict]] | None = None,
-                 press_key: Callable[[int], None] | None = None):
+                 press_key: Callable[[int], None] | None = None,
+                 list_windows: Callable[[], list[tuple[int, int, str]]] | None = None,
+                 close_window: Callable[[int], None] | None = None):
         self.cfg = cfg
         roots = dict(cfg.roots)
         if cfg.full_access:
@@ -159,6 +197,8 @@ class Actions:
         self.shortcut_dirs = start_menu_dirs() if shortcut_dirs is None else shortcut_dirs
         self.start_apps_fn = start_apps or default_start_apps
         self.press_key = press_key or default_press_key
+        self.list_windows = list_windows or default_list_windows
+        self.close_window = close_window or default_close_window
         self._start_apps_cache: tuple[float, list[dict]] = (0.0, [])
         self.current_project: str | None = None
         self._state_path = cfg.data_dir / "state.json"
@@ -341,6 +381,15 @@ class Actions:
         if not names and not self.cfg.full_access:
             raise ActionError(f"I don't know how to close {label}.")
         procs = self._matching_processes(app, names)
+        # First choice: close its windows, as if you clicked X. This also covers web apps
+        # (Snapchat, installed from Edge/Chrome) that have no process of their own.
+        windows = self._matching_windows(app, {p.pid for p in procs})
+        if windows:
+            for hwnd, _pid, _title in windows:
+                self.close_window(hwnd)
+            n = len(windows)
+            return {"closed_windows": n, "windows": [t for _, _, t in windows][:10],
+                    "summary": f"Closed {label} ({n} window{'s' if n != 1 else ''})."}
         if not procs:
             return {"summary": f"{label} wasn't running."}
         import psutil
@@ -354,11 +403,53 @@ class Actions:
         return {"closed": closed, "processes": shown,
                 "summary": f"Closed {label} ({closed} process{'es' if closed != 1 else ''})."}
 
+    def _matching_windows(self, app: str, pids: set[int]) -> list[tuple[int, int, str]]:
+        wanted = " ".join(app.lower().split())
+        if len(wanted) < 2:
+            return []
+        try:
+            windows = self.list_windows()
+        except Exception:  # noqa: BLE001 - window listing is best effort
+            return []
+        browser_pids = self._browser_pids() if windows else set()
+        mine = {os.getpid(), os.getppid()}
+        out = []
+        for hwnd, pid, title in windows:
+            if pid in mine:
+                continue
+            t = " ".join(title.lower().split())
+            if pid in pids:
+                out.append((hwnd, pid, title))
+            elif not self.cfg.full_access:
+                continue
+            elif pid in browser_pids:
+                # A browser window titled "Snapchat" is an installed web app; one titled
+                # "Snapchat - Microsoft Edge" is a tab, and closing it would close them all.
+                if t == wanted:
+                    out.append((hwnd, pid, title))
+            elif (t == wanted or t.startswith(wanted + " ") or t.endswith(" " + wanted)
+                  or f"- {wanted}" in t):
+                out.append((hwnd, pid, title))
+        return out
+
+    def _browser_pids(self) -> set[int]:
+        try:
+            import psutil
+
+            return {p.pid for p in psutil.process_iter(["name"])
+                    if (p.info.get("name") or "").lower() in BROWSERS}
+        except Exception:  # noqa: BLE001
+            return set()
+
     # Never closed by name, whatever is asked: Windows itself and this assistant.
     PROTECTED = {"explorer.exe", "winlogon.exe", "csrss.exe", "lsass.exe", "services.exe",
                  "svchost.exe", "dwm.exe", "smss.exe", "wininit.exe", "system", "registry",
                  "fontdrvhost.exe", "sihost.exe", "ctfmon.exe", "ollama.exe",
                  "ollama app.exe", "tailscaled.exe", "tailscale-ipn.exe"}
+
+    # Developer tools that run inside other apps' folders; closing "Claude" means the
+    # desktop app, not a coding session running in the background.
+    PROTECTED_PATHS = ("/claude-code/", "/tinselconnect/", "/tinsel-connect/")
 
     def _matching_processes(self, app: str, exact: set[str]) -> list:
         """The user's own processes for an app: by known exe name, or (full access) by a
@@ -378,6 +469,9 @@ class Actions:
             info = proc.info
             name = (info.get("name") or "").lower()
             if proc.pid in mine or name in self.PROTECTED or not name:
+                continue
+            exe_path = (info.get("exe") or "").lower().replace("\\", "/")
+            if any(part in exe_path for part in self.PROTECTED_PATHS):
                 continue
             if me and info.get("username") and info["username"] != me:
                 continue
