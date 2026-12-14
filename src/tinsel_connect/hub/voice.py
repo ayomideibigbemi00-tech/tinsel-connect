@@ -29,6 +29,8 @@ class Transcriber:
         self.idle_unload_s = idle_unload_s
         self._model = None
         self._device = ""
+        # English-only models (*.en) skip language detection; others detect it.
+        self._language = "en" if model_name.endswith(".en") else None
         self._lock = threading.Lock()
         self._last_used = 0.0
 
@@ -74,7 +76,7 @@ class Transcriber:
                 with os.fdopen(fd, "wb") as fh:
                     fh.write(audio)
                 try:
-                    text, info = _run(model, path)
+                    text, info = _run(model, path, self._language)
                 except RuntimeError as exc:
                     if self._device == "cpu":
                         raise
@@ -82,7 +84,7 @@ class Transcriber:
                     log.warning("Whisper on %s failed (%s); retrying on the CPU",
                                 self._device, exc)
                     model = self._load(force_cpu=True)
-                    text, info = _run(model, path)
+                    text, info = _run(model, path, self._language)
             finally:
                 os.unlink(path)
             self._last_used = time.time()
@@ -103,8 +105,8 @@ class Transcriber:
         return False
 
 
-def _run(model, path: str):
-    segments, info = model.transcribe(path, beam_size=1, vad_filter=True, language="en")
+def _run(model, path: str, language: str | None):
+    segments, info = model.transcribe(path, beam_size=1, vad_filter=True, language=language)
     return " ".join(s.text.strip() for s in segments).strip(), info
 
 
