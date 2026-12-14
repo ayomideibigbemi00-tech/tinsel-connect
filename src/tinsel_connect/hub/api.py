@@ -416,6 +416,10 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
             return await hub.voice.transcribe(body, request.headers.get("content-type", ""))
         except VoiceUnavailable as exc:
             raise HTTPException(501, str(exc)) from exc
+        except Exception as exc:  # report it; the app then falls back to the phone
+            log.exception("speech-to-text failed")
+            raise HTTPException(503, f"Laptop speech-to-text failed ({exc.__class__.__name__}). "
+                                     "Using the phone's recognition instead.") from exc
 
     # ---- status and audit ----------------------------------------------------------------
     @app.get("/api/status")

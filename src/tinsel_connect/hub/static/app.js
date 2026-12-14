@@ -319,16 +319,17 @@ async function toggleVoice() {
     v.recorder = null;
     renderComposer();
     const blob = new Blob(v.chunks, { type: rec.mimeType || type || "audio/mp4" });
-    if (blob.size < 1000) return;
+    if (blob.size < 1000) { toast("That was too short. Hold the mic a little longer.", true); return; }
     toast("Transcribing…");
     try {
       const out = await api("/api/voice/transcribe", { method: "POST", body: blob, headers: { "Content-Type": blob.type } });
       if (out.text) sendText(out.text); else toast("I didn't catch that.", true);
     } catch (e) {
-      if (e.status === 501 && phoneRecognitionAvailable()) {
-        v.phoneFallback = true;
-        toast("Laptop speech-to-text isn't installed; using the phone's recognition. Tap the mic again.");
-      } else toast(e.message, true);
+      const laptopBroken = !e.status || e.status >= 500;  // not installed, crashed or unreachable
+      if (laptopBroken && phoneRecognitionAvailable()) {
+        v.phoneFallback = true;  // for this session only; a reload tries the laptop again
+        toast("The laptop couldn't transcribe that, so I'll use the phone's recognition. Tap the mic again.");
+      } else toast(e.message || "Couldn't transcribe that.", true);
     }
   };
   v.recorder = rec;

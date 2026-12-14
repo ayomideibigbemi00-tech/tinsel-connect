@@ -50,7 +50,9 @@ class HubConfig:
     web_max_chars: int = 12_000
     # Voice (speech-to-text) with faster-whisper, if installed.
     whisper_model: str = "base.en"
-    whisper_device: str = "auto"
+    # "cpu" by default: base.en is fast enough on the CPU for short commands, and GPU use
+    # needs NVIDIA cuBLAS/cuDNN DLLs that pip does not install (and the GPU holds the LLM).
+    whisper_device: str = "cpu"
     max_upload_bytes: int = 25_000_000
 
     @property
