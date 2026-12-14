@@ -76,7 +76,8 @@ def agent_cfg(tmp_path: Path) -> AgentConfig:
     (project / ".git").mkdir(parents=True)
     (project / "test_ok.py").write_text("def test_ok():\n    assert True\n")
     cfg = AgentConfig(data_dir=tmp_path / "agent", hub_url="http://127.0.0.1:1",
-                      device_name="ETA-01", roots=roots, projects={"tinselfl": str(project)})
+                      device_name="ETA-01", roots=roots, projects={"tinselfl": str(project)},
+                      access="limited")
     cfg.apps = {"vscode": {"label": "VS Code", "candidates": ["python"]},
                 "notepad": {"label": "Notepad", "candidates": ["python"]}}
     cfg.commands = {"tests": {"label": "Run the test suite",
@@ -140,7 +141,7 @@ async def attach_fake_agent(hub: Hub, actions: Actions, name: str = "ETA-01") ->
         pass
 
     conn = AgentConnection(device_id=dev["device_id"], name=name, send_json=send_json,
-                           close=close, capabilities=list(actions.CAPABILITIES),
+                           close=close, capabilities=actions.capabilities(),
                            info=actions.cfg.public_info())
     await hub.devices.register(conn)
     return conn

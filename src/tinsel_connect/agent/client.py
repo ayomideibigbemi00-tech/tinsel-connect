@@ -61,7 +61,7 @@ class AgentClient:
                                       open_timeout=15) as ws:
             await ws.send(json.dumps({
                 "type": "hello", "token": self.token, "agent_version": __version__,
-                "capabilities": list(Actions.CAPABILITIES), "info": self.cfg.public_info(),
+                "capabilities": self.actions.capabilities(), "info": self.cfg.public_info(),
             }))
             try:
                 first = json.loads(await asyncio.wait_for(ws.recv(), 15))

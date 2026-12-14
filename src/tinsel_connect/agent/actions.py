@@ -1,8 +1,9 @@
 """The actions this computer can perform. Each one validates its own inputs; the hub's
 permission checks are a second, independent layer.
 
-No action runs a shell or accepts free-form command text. Programs are started from
-an allow-list with argument lists, never through ``cmd /c`` or ``sh -c``.
+Apps start from argument lists, never through ``cmd /c`` or ``sh -c``. The one action
+that takes free-form command text, ``run_shell``, exists only with full access, and the
+hub always asks the owner before running it.
 """
 
 from __future__ import annotations
@@ -81,6 +82,23 @@ def default_launcher(argv: list[str], cwd: str | None = None) -> None:
     subprocess.Popen(argv, **kwargs)  # noqa: S603 - allow-listed argv, no shell
 
 
+def default_open_path(path: str) -> None:
+    """Open a file or shortcut the way double-clicking it would."""
+    if os.name == "nt":
+        os.startfile(path)  # noqa: S606 - a Start Menu shortcut chosen by name
+    else:
+        subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL,  # noqa: S603,S607
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def start_menu_dirs() -> list[Path]:
+    dirs = []
+    for base in (os.environ.get("ProgramData"), os.environ.get("APPDATA")):
+        if base:
+            dirs.append(Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+    return dirs
+
+
 def default_open_url(url: str) -> None:
     import webbrowser
 
@@ -89,11 +107,18 @@ def default_open_url(url: str) -> None:
 
 class Actions:
     def __init__(self, cfg: AgentConfig, launcher: Launcher | None = None,
-                 open_url: Callable[[str], None] | None = None):
+                 open_url: Callable[[str], None] | None = None,
+                 open_path: Callable[[str], None] | None = None,
+                 shortcut_dirs: list[Path] | None = None):
         self.cfg = cfg
-        self.sandbox = Sandbox(cfg.roots, cfg.deny_patterns)
+        roots = dict(cfg.roots)
+        if cfg.full_access:
+            roots.setdefault("Home", cfg.home)
+        self.sandbox = Sandbox(roots, cfg.deny_patterns)
         self.launch = launcher or default_launcher
         self.open_url_fn = open_url or default_open_url
+        self.open_path_fn = open_path or default_open_path
+        self.shortcut_dirs = start_menu_dirs() if shortcut_dirs is None else shortcut_dirs
         self.current_project: str | None = None
         self._state_path = cfg.data_dir / "state.json"
         with contextlib.suppress(OSError, ValueError):
@@ -104,13 +129,20 @@ class Actions:
                     "list_folder", "read_file", "write_file", "move_file", "delete_file",
                     "organise_folder", "run_command", "screenshot", "system_info",
                     "send_file", "lock_screen")
+    FULL_ACCESS_CAPABILITIES = ("run_shell",)
+
+    def capabilities(self) -> list[str]:
+        caps = list(self.CAPABILITIES)
+        if self.cfg.full_access:
+            caps += self.FULL_ACCESS_CAPABILITIES
+        return caps
 
     async def run(self, action: str, params: dict, progress: Callable[[str], Any]) -> dict:
-        if action not in self.CAPABILITIES:
+        if action not in self.capabilities():
             raise ActionError(f"This computer does not allow '{action}'.")
         fn = getattr(self, action)
         try:
-            if action == "run_command":
+            if action in {"run_command", "run_shell"}:
                 return await fn(progress=progress, **params)
             return await asyncio.to_thread(fn, **params)
         except PathDenied as exc:
@@ -150,9 +182,13 @@ class Actions:
                    "powershell": "terminal", "calc": "calculator", "chromebrowser": "chrome"}
         key = aliases.get(key, key)
         spec = self.cfg.apps.get(key)
+        if not spec and self.cfg.full_access:
+            spec = self._find_installed_app(app)
         if not spec:
             raise ActionError(f"'{app}' is not an approved app. Approved apps: "
                               f"{', '.join(sorted(self.cfg.apps))}.")
+        if spec.get("shortcut"):
+            return key, spec, []
         for cand in spec.get("candidates", []):
             found = cand if os.path.isabs(cand) and os.path.exists(cand) else shutil.which(cand)
             if found:
@@ -160,6 +196,31 @@ class Actions:
         if spec.get("url"):
             return key, spec, []
         raise ActionError(f"{spec.get('label', app)} doesn't seem to be installed here.")
+
+    def _find_installed_app(self, app: str) -> dict | None:
+        """Full access: any installed app, found by its Start Menu name or on PATH."""
+        wanted = app.strip().lower()
+        if not wanted or any(c in wanted for c in "\\/:*?\"<>|"):
+            return None
+        shortcuts: dict[str, Path] = {}
+        for base in self.shortcut_dirs:
+            if base.is_dir():
+                for lnk in base.rglob("*.lnk"):
+                    if "uninstall" not in lnk.stem.lower():
+                        shortcuts.setdefault(lnk.stem.lower(), lnk)
+        names = list(shortcuts)
+        match = (wanted if wanted in shortcuts else
+                 next((n for n in sorted(names, key=len) if n.startswith(wanted)), None) or
+                 next((n for n in sorted(names, key=len) if wanted in n), None) or
+                 next(iter(difflib.get_close_matches(wanted, names, n=1, cutoff=0.75)), None))
+        if match:
+            lnk = shortcuts[match]
+            return {"label": lnk.stem, "shortcut": str(lnk), "process": f"{lnk.stem}.exe"}
+        exe = shutil.which(wanted)
+        if exe:
+            return {"label": Path(exe).stem, "candidates": [exe],
+                    "process": Path(exe).name}
+        return None
 
     def _remember_project(self, name: str) -> None:
         self.current_project = name
@@ -180,6 +241,12 @@ class Actions:
     def open_app(self, app: str, path: str | None = None) -> dict:
         key, spec, argv = self._app_argv(app)
         label = spec.get("label", key)
+        if spec.get("shortcut"):
+            if path:
+                raise ActionError(f"I can open {label}, but not with a file. Open the file "
+                                  "on its own and Windows will pick the app.")
+            self.open_path_fn(spec["shortcut"])
+            return {"app": label, "summary": f"Opened {label}."}
         if not argv:
             self.open_url_fn(spec["url"])
             return {"app": label, "summary": f"Opened {label}."}
@@ -443,29 +510,8 @@ class Actions:
         if not exe:
             raise ActionError(f"'{argv[0]}' isn't installed or isn't on PATH.")
         argv[0] = exe
-        kwargs: dict[str, Any] = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = 0x00000200 | 0x08000000  # NEW_PROCESS_GROUP | NO_WINDOW
-        else:
-            kwargs["start_new_session"] = True
         started = time.time()
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=str(cwd), stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **kwargs)
-        out: list[str] = []
-        last_progress = 0.0
-        try:
-            assert proc.stdout is not None
-            async for raw in proc.stdout:
-                line = raw.decode(errors="replace").rstrip()
-                out.append(line)
-                if progress and time.time() - last_progress > 1.0 and line.strip():
-                    progress(line[:200])
-                    last_progress = time.time()
-            code = await proc.wait()
-        except asyncio.CancelledError:
-            _kill_tree(proc.pid)
-            raise
+        code, out = await _stream(argv, cwd, progress)
         tail = "\n".join(out)[-4000:]
         label = spec.get("label", name)
         ok_word = "passed" if name == "tests" else "finished"
@@ -474,6 +520,38 @@ class Actions:
                   "seconds": round(time.time() - started, 1), "output_tail": tail,
                   "summary": f"{label} in {proj_name} {verdict}. Last line: "
                              f"{next((x for x in reversed(out) if x.strip()), '(no output)')}"}
+        if code != 0:
+            raise ActionResultError(result["summary"], result)
+        return result
+
+    async def run_shell(self, command: str, folder: str | None = None,
+                        timeout_s: int | None = None,
+                        progress: Callable[[str], Any] | None = None) -> dict:
+        """Full access only: run a PowerShell command as the signed-in user (not admin).
+        The hub always asks the owner first; this is never trusted automatically."""
+        if not self.cfg.full_access:
+            raise ActionError("Commands need full access, which is off on this computer.")
+        command = (command or "").strip()
+        if not command:
+            raise ActionError("No command given.")
+        if len(command) > 8000:
+            raise ActionError("That command is too long.")
+        cwd = self.sandbox.resolve(folder, must_exist=True) if folder else Path(self.cfg.home)
+        if not cwd.is_dir():
+            raise ActionError(f"{self.sandbox.display(cwd)} is not a folder.")
+        limit = max(5, min(int(timeout_s or self.cfg.shell_timeout_s), 1800))
+        argv = _shell_argv(command)
+        started = time.time()
+        try:
+            code, out = await asyncio.wait_for(_stream(argv, cwd, progress), limit)
+        except TimeoutError as exc:
+            raise ActionError(f"The command was stopped after {limit} seconds.") from exc
+        tail = "\n".join(out)[-6000:]
+        last = next((x for x in reversed(out) if x.strip()), "(no output)")
+        verdict = "finished" if code == 0 else f"failed (exit code {code})"
+        result = {"command": command, "folder": self.sandbox.display(cwd), "exit_code": code,
+                  "seconds": round(time.time() - started, 1), "output_tail": tail,
+                  "summary": f"The command {verdict}. Last line: {last[:300]}"}
         if code != 0:
             raise ActionResultError(result["summary"], result)
         return result
@@ -562,6 +640,45 @@ class ActionResultError(ActionError):
     def __init__(self, message: str, output: dict):
         super().__init__(message)
         self.output = output
+
+
+def _shell_argv(command: str) -> list[str]:
+    if os.name == "nt":
+        exe = shutil.which("powershell.exe") or "powershell.exe"
+        return [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-Command", command]
+    return [shutil.which("bash") or "/bin/sh", "-c", command]
+
+
+async def _stream(argv: list[str], cwd: Path,
+                  progress: Callable[[str], Any] | None) -> tuple[int, list[str]]:
+    """Run a program, stream its output as progress, and kill its whole tree if the
+    task is cancelled or times out."""
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000200 | 0x08000000  # NEW_PROCESS_GROUP | NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+    proc = await asyncio.create_subprocess_exec(
+        *argv, cwd=str(cwd), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, **kwargs)
+    out: list[str] = []
+    last_progress = 0.0
+    try:
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip()
+            out.append(line)
+            if len(out) > 20_000:
+                del out[:10_000]
+            if progress and time.time() - last_progress > 1.0 and line.strip():
+                progress(line[:200])
+                last_progress = time.time()
+        code = await proc.wait()
+    except asyncio.CancelledError:
+        _kill_tree(proc.pid)
+        raise
+    return code, out
 
 
 def _project_python(cwd: Path) -> str:

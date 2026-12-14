@@ -1,7 +1,15 @@
 """Agent configuration: what this computer allows the assistant to touch.
 
 Stored as ``agent-config.json`` in the agent's data folder and meant to be edited by
-you. The assistant can only use the folders, apps, projects and commands listed here.
+you.
+
+``access`` sets how far the assistant can reach:
+
+* ``"full"`` (default, chosen by the owner): any folder in your user profile, any
+  installed app, and any PowerShell command. Commands, deletes and overwrites always
+  ask on your phone first; installs and admin changes go through the command tool,
+  so they ask too. The deny list (keys, credentials, AppData, .ssh) still applies.
+* ``"limited"``: only the folders, apps, projects and named commands listed here.
 """
 
 from __future__ import annotations
@@ -81,9 +89,13 @@ def default_commands() -> dict[str, dict]:
     }
 
 
+ACCESS_MODES = ("full", "limited")
+
+
 @dataclass
 class AgentConfig:
     data_dir: Path = field(default_factory=default_data_dir)
+    access: str = "full"
     hub_url: str = "http://127.0.0.1:8765"
     device_name: str = field(default_factory=lambda: socket.gethostname())
     roots: dict[str, str] = field(default_factory=default_roots)
@@ -95,10 +107,14 @@ class AgentConfig:
         str(_home()), str(_home() / "Projects"), str(_home() / "Documents"),
         str(_home() / "Desktop"), str(_home() / "source" / "repos"),
         str(_home() / "Documents" / "GitHub")])
-    # Files the assistant may never read or send, even inside approved folders.
+    # Files and folders the assistant may never touch, in any access mode. AppData holds
+    # browser cookies and saved logins, and this agent's own settings (so the assistant
+    # can't widen its own access).
     deny_patterns: list[str] = field(default_factory=lambda: [
         ".env", ".env.*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*",
-        "*.kdbx", "*.ovpn", "credentials*", ".git-credentials", ".netrc", "*.sqlite-wal"])
+        "*.kdbx", "*.ovpn", "credentials*", ".git-credentials", ".netrc", "*.sqlite-wal",
+        "appdata", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker"])
+    shell_timeout_s: int = 300
     max_read_bytes: int = 5_000_000
     max_send_bytes: int = 25_000_000
     screenshot_max_width: int = 1920
@@ -129,11 +145,20 @@ class AgentConfig:
             return "ws://" + url[len("http://"):] + "/ws/agent"
         return url
 
+    @property
+    def full_access(self) -> bool:
+        return self.access == "full"
+
+    @property
+    def home(self) -> str:
+        return str(_home())
+
     def public_info(self) -> dict:
         return {
+            "access": self.access,
             "platform": f"{platform.system()} {platform.release()}",
             "hostname": socket.gethostname(),
-            "roots": sorted(self.roots),
+            "roots": sorted({*self.roots, "Home"} if self.full_access else self.roots),
             "projects": sorted(self.projects),
             "apps": sorted(self.apps),
             "commands": sorted(self.commands),
@@ -147,4 +172,10 @@ def load_agent_config(data_dir: Path | None = None) -> AgentConfig:
         for key, value in data.items():
             if hasattr(cfg, key) and key != "data_dir":
                 setattr(cfg, key, value)
+    if cfg.access not in ACCESS_MODES:
+        cfg.access = "limited"  # an unknown value never widens access
+    # Older config files predate the AppData/.ssh entries: always include the defaults.
+    for pat in AgentConfig().deny_patterns:
+        if pat not in cfg.deny_patterns:
+            cfg.deny_patterns.append(pat)
     return cfg

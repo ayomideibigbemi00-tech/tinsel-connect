@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-14)
+
+- **Full access** (agent `access: "full"`, now the default; `"limited"` restores the old
+  allow-lists): any folder in the user profile via `Home/...`, any installed app by its
+  Start Menu name, and a new `run_shell` tool for PowerShell commands. Every command asks
+  on the phone first and can't be trusted away; its output taints the turn like web
+  content. AppData, `.ssh` and cloud credential folders join the deny list.
+- Rules parser understands `powershell: <command>`.
+- The deny list is checked below the matching root, so roots inside a denied folder work.
+
 ## 0.1.2 (2026-12-14)
 
 - Fix: laptop voice failed on every recording ("unable to transcribe"). PyAV 19 removed an
