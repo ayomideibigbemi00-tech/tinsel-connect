@@ -690,14 +690,14 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
     async def media_status(dev: dict = Depends(client)):
         """Check whether a music app is currently open or playing on the connected computer."""
         try:
-            agent = hub.devices.pick_agent()
+            target = hub.devices.select_device("media_status")
         except DeviceOffline:
             return {"active": False, "playing": None, "app": None}
-        if "media_status" not in (agent.capabilities or []):
+        if not target.get("online"):
             return {"active": False, "playing": None, "app": None}
         with contextlib.suppress(Exception):
-            res = await hub.devices.run_action(
-                agent.device_id, "media_status", {}, timeout_s=5
+            res = await hub.devices.dispatch(
+                target["id"], f"ms_{secrets.token_hex(6)}", "media_status", {}, timeout_s=5
             )
             if isinstance(res, dict) and res.get("ok") and isinstance(res.get("output"), dict):
                 return res["output"]
