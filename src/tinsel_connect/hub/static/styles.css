@@ -30,6 +30,46 @@
     --warn-soft: #3a2a10; --bad-soft: #3a1414; --accent: #9b7cf0;
   }
 }
+/* Cosmic Ember theme — active only when the assistant is named Nova */
+:root[data-theme="nova"] {
+  --navy: #1a1118;
+  --navy-2: #2d1722;
+  --accent: #e14b32;
+  --accent-soft: #fdebe7;
+  --blue: #d94662;
+  --bg: #faf6f4;
+  --surface: #ffffff;
+  --surface-2: #f5ece8;
+  --text: #1c1217;
+  --muted: #6e5962;
+  --border: #eadcd6;
+  --shadow: 0 1px 2px rgba(26, 17, 24, .06), 0 4px 16px rgba(225, 75, 50, .07);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="nova"] {
+    --navy: #140c12;
+    --navy-2: #28141e;
+    --accent: #ff6b4a;
+    --accent-soft: #381c19;
+    --blue: #f45b78;
+    --bg: #0f0a0e;
+    --surface: #1a1218;
+    --surface-2: #261a23;
+    --text: #f8f1ee;
+    --muted: #b8a3aa;
+    --border: #35232e;
+    --ok-soft: #123020;
+    --warn-soft: #3d2810;
+    --bad-soft: #40151a;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 4px 18px rgba(255, 107, 74, .08);
+  }
+}
+:root[data-theme="nova"] .topbar {
+  background: linear-gradient(135deg, #1a1118 0%, #2d141d 60%, #3d1a1a 100%);
+}
+:root[data-theme="nova"] .splash {
+  background: radial-gradient(circle at 50% 45%, #38181f 0%, #140c12 72%);
+}
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
 body { -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
@@ -165,6 +205,17 @@ label.field > span { display: block; font-size: 13px; color: var(--muted); margi
 .hello img { width: 56px; padding: 10px; background: var(--navy); border-radius: 16px; }
 .hello h1 { font-size: 24px; margin: 14px 0 4px; letter-spacing: -.02em; }
 
+.quick-bar {
+  display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.quick-bar::-webkit-scrollbar { display: none; }
+.quick-chip {
+  flex: 0 0 auto; border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); border-radius: 999px; padding: 5px 11px; font-size: 12px;
+  white-space: nowrap;
+}
+.quick-chip:active { background: var(--accent-soft); color: var(--accent); }
 .composer {
   display: flex; gap: 8px; align-items: flex-end; padding: 10px 12px; background: var(--surface);
   border-top: 1px solid var(--border);

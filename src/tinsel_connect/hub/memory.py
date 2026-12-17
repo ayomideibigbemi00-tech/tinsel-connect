@@ -16,6 +16,7 @@ behind ``search_memories`` without changing callers.
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timedelta
 
@@ -33,6 +34,15 @@ _SENSITIVE = re.compile(
 
 def looks_sensitive(text: str) -> bool:
     return bool(_SENSITIVE.search(text))
+
+
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na > 0 and nb > 0 else 0.0
 
 
 def _fts_query(text: str) -> str:
@@ -186,15 +196,45 @@ class MemoryStore:
             )
         return self.db.all("SELECT * FROM memories ORDER BY updated_at DESC")
 
-    def search_memories(self, query: str, limit: int = 8) -> list[dict]:
-        q = _fts_query(query)
-        if not q:
-            return []
-        return self.db.all(
-            "SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid "
-            "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
-            (q, limit),
+    def save_embedding(self, mid: str, model: str, vector: list[float]) -> None:
+        self.db.execute(
+            "INSERT INTO memory_embeddings(memory_id, model, vector_json, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET "
+            "model = excluded.model, vector_json = excluded.vector_json, "
+            "updated_at = excluded.updated_at",
+            (mid, model, json.dumps(vector), now()),
         )
+
+    def search_memories(self, query: str, limit: int = 8,
+                        query_vector: list[float] | None = None) -> list[dict]:
+        by_id: dict[str, dict] = {}
+        scores: dict[str, float] = {}
+        q = _fts_query(query)
+        if q:
+            rows = self.db.all(
+                "SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid "
+                "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
+                (q, limit),
+            )
+            for rank, row in enumerate(rows):
+                by_id[row["id"]] = row
+                scores[row["id"]] = 1.0 / (rank + 1)
+        if query_vector:
+            emb_rows = self.db.all(
+                "SELECT m.*, e.vector_json FROM memory_embeddings e "
+                "JOIN memories m ON m.id = e.memory_id"
+            )
+            for row in emb_rows:
+                try:
+                    vec = json.loads(row.pop("vector_json"))
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                sim = cosine_similarity(query_vector, vec)
+                if sim >= 0.35:
+                    by_id[row["id"]] = row
+                    scores[row["id"]] = scores.get(row["id"], 0.0) + sim
+        ranked = sorted(by_id.values(), key=lambda m: scores.get(m["id"], 0.0), reverse=True)
+        return ranked[:limit]
 
     def context_memories(self, query: str, limit: int = 8) -> list[dict]:
         """Memories to put in the model's context: preferences always, plus matches."""

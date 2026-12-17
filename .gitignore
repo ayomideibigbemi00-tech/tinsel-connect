@@ -12,3 +12,6 @@ hub-config.json
 build/
 dist/
 .env
+node_modules/
+.wrangler/
+TinselConnectBeta.spec

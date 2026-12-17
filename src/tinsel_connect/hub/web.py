@@ -22,7 +22,10 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
-USER_AGENT = "Mozilla/5.0 (compatible; TinselConnect/0.1; personal assistant)"
+USER_AGENT = (
+    "TinselConnect/0.3 (https://github.com/ayomideibigbemi00-tech/tinsel-connect; "
+    "personal assistant)"
+)
 _SKIP_TAGS = {"script", "style", "noscript", "svg", "template", "iframe", "head"}
 _BLOCK_TAGS = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section",
                "article", "header", "footer", "blockquote", "pre", "table", "ul", "ol"}
@@ -45,7 +48,8 @@ def _ip_allowed(ip: str) -> bool:
     )
 
 
-async def check_url(url: str, resolve: bool = True) -> str:
+async def resolve_and_check_url(url: str, resolve: bool = True) -> tuple[str, str | None]:
+    """Validate URL against SSRF and return (normalised_url, pinned_ip_or_None)."""
     parsed = urlparse(url.strip())
     if parsed.scheme not in {"http", "https"}:
         raise WebError("Only http and https links can be fetched.")
@@ -61,9 +65,11 @@ async def check_url(url: str, resolve: bool = True) -> str:
         literal = True
     except ValueError:
         literal = False
+    pinned_ip: str | None = None
     if literal:
         if not _ip_allowed(host):
             raise WebError("Local and private network addresses are blocked.")
+        pinned_ip = host
     elif resolve:
         loop = asyncio.get_running_loop()
         try:
@@ -72,7 +78,25 @@ async def check_url(url: str, resolve: bool = True) -> str:
             raise WebError(f"Could not resolve {host}.") from exc
         if not infos or not all(_ip_allowed(i[4][0]) for i in infos):
             raise WebError("That host resolves to a private address; blocked.")
-    return parsed.geturl()
+        pinned_ip = infos[0][4][0]
+    return parsed.geturl(), pinned_ip
+
+
+async def check_url(url: str, resolve: bool = True) -> str:
+    checked, _ = await resolve_and_check_url(url, resolve=resolve)
+    return checked
+
+
+def _pin_request_url(url: str, pinned_ip: str) -> tuple[str, dict[str, str], dict]:
+    """Rewrite URL to connect directly to ``pinned_ip`` while preserving Host and TLS SNI."""
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    netloc = f"{ip_host}:{parsed.port}" if parsed.port else ip_host
+    pinned_url = parsed._replace(netloc=netloc).geturl()
+    host_hdr = f"{host}:{parsed.port}" if parsed.port else host
+    ext = {"sni_hostname": host} if parsed.scheme == "https" else {}
+    return pinned_url, {"Host": host_hdr}, ext
 
 
 class _Extractor(HTMLParser):
@@ -201,8 +225,12 @@ class WebClient:
     async def _get(self, client: httpx.AsyncClient, url: str, method: str = "GET",
                    data: dict | None = None) -> tuple[str, str, str]:
         for _ in range(6):
-            url = await check_url(url, resolve=self.resolve_dns)
-            async with client.stream(method, url, data=data) as resp:
+            url, pinned_ip = await resolve_and_check_url(url, resolve=self.resolve_dns)
+            req_url, extra_headers, extensions = url, {}, {}
+            if pinned_ip and self._transport is None:
+                req_url, extra_headers, extensions = _pin_request_url(url, pinned_ip)
+            async with client.stream(method, req_url, data=data, headers=extra_headers or None,
+                                     extensions=extensions or None) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308) and "location" in resp.headers:
                     url = urljoin(url, resp.headers["location"])
                     method, data = "GET", None
@@ -218,7 +246,7 @@ class WebClient:
                     if len(body) > self.max_bytes:
                         break
                 encoding = resp.encoding or "utf-8"
-                return str(resp.url), ctype, bytes(body).decode(encoding, errors="replace")
+                return url, ctype, bytes(body).decode(encoding, errors="replace")
         raise WebError("Too many redirects.")
 
     async def fetch(self, url: str, selector: str | None = None) -> dict:
@@ -253,6 +281,80 @@ class WebClient:
         if not results and "anomaly" in body.lower():
             raise WebError("The search engine is rate-limiting this connection; try later.")
         return results[:limit]
+
+    async def fetch_bytes(self, url: str, max_bytes: int = 2_000_000) -> tuple[bytes, str]:
+        """Download binary content (e.g. image thumbnail) with full SSRF + DNS pinning."""
+        try:
+            async with self._client() as client:
+                cur = url
+                for _ in range(5):
+                    cur, pinned_ip = await resolve_and_check_url(cur, resolve=self.resolve_dns)
+                    req_url, extra_headers, extensions = cur, {}, {}
+                    if pinned_ip and self._transport is None:
+                        req_url, extra_headers, extensions = _pin_request_url(cur, pinned_ip)
+                    async with client.stream("GET", req_url, headers=extra_headers or None,
+                                             extensions=extensions or None) as resp:
+                        if (resp.status_code in (301, 302, 303, 307, 308)
+                                and "location" in resp.headers):
+                            cur = urljoin(cur, resp.headers["location"])
+                            continue
+                        if resp.status_code >= 400:
+                            raise WebError(f"Image host answered {resp.status_code}.")
+                        ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > max_bytes:
+                                raise WebError("Image is too large.")
+                        return bytes(buf), ctype or "application/octet-stream"
+        except httpx.HTTPError as exc:
+            raise WebError(f"Could not download image: {exc.__class__.__name__}") from exc
+        raise WebError("Too many redirects.")
+
+    async def image_search(self, query: str, limit: int = 3) -> list[dict]:
+        """Search Openverse (free, key-free) for clean image thumbnails."""
+        import json
+        from urllib.parse import urlencode
+
+        q = " ".join((query or "").split())[:200]
+        if not q:
+            raise WebError("Empty image search.")
+        params = urlencode({"q": q, "page_size": str(max(4, limit * 2))})
+        url = f"https://api.openverse.org/v1/images/?{params}"
+        try:
+            async with self._client() as client:
+                _, _, body = await self._get(client, url)
+        except httpx.HTTPError as exc:
+            raise WebError(f"Image search failed: {exc.__class__.__name__}") from exc
+        try:
+            data = json.loads(body)
+        except ValueError as exc:
+            raise WebError("Image search returned invalid data.") from exc
+        out: list[dict] = []
+        for item in data.get("results") or []:
+            thumb = item.get("thumbnail") or item.get("url")
+            if not thumb:
+                continue
+            out.append({
+                "title": str(item.get("title") or q)[:80],
+                "url": str(thumb),
+                "mime": "image/jpeg",
+            })
+            if len(out) >= limit:
+                break
+        return out
+
+    async def find_youtube_video(self, query: str) -> dict | None:
+        """Find the top playable YouTube watch URL for ``query``."""
+        try:
+            results = await self.search(f"site:youtube.com/watch {query}", limit=8)
+        except WebError:
+            return None
+        for r in results:
+            u = r.get("url") or ""
+            if "youtube.com/watch" in u or "youtu.be/" in u:
+                return {"title": r.get("title") or query, "url": u}
+        return None
 
 
 class _DDGParser(HTMLParser):

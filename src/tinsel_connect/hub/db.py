@@ -155,6 +155,35 @@ CREATE TABLE IF NOT EXISTS audit_log (
     event TEXT NOT NULL,
     detail_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT,
+    prompt TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('reminder', 'command')) DEFAULT 'reminder',
+    run_at REAL NOT NULL,
+    interval_s REAL,
+    daily_time TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at REAL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, run_at);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    device_id TEXT,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    vector_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 

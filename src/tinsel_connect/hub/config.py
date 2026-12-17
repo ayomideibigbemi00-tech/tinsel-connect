@@ -37,7 +37,7 @@ class HubConfig:
     ollama_model: str = "gemma4:e4b"
     ollama_num_ctx: int = 8192
     # Ollama unloads the model after this idle time, so it uses no RAM/VRAM when idle.
-    ollama_keep_alive: str = "5m"
+    ollama_keep_alive: str = "30m"
     model_timeout_s: float = 180.0
     max_tool_steps: int = 8
     default_task_timeout_s: float = 120.0

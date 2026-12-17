@@ -23,7 +23,7 @@ class VoiceUnavailable(Exception):
 
 
 class Transcriber:
-    def __init__(self, model_name: str = "base.en", device: str = "cpu", idle_unload_s: int = 300):
+    def __init__(self, model_name: str = "base.en", device: str = "cpu", idle_unload_s: int = 1800):
         self.model_name = model_name
         self.device = device
         self.idle_unload_s = idle_unload_s
@@ -57,12 +57,15 @@ class Transcriber:
             if device == "cuda":
                 compute = "int8_float16"
             try:
-                self._model = WhisperModel(self.model_name, device=device, compute_type=compute)
+                threads = max(2, min(os.cpu_count() or 4, 8))
+                self._model = WhisperModel(self.model_name, device=device, compute_type=compute,
+                                           cpu_threads=threads)
             except Exception as exc:  # noqa: BLE001 - e.g. missing cuDNN/cuBLAS DLLs
                 if device == "cpu":
                     raise VoiceUnavailable(f"Couldn't load the speech model: {exc}") from exc
                 log.warning("Whisper on %s failed (%s); using the CPU", device, exc)
-                self._model = WhisperModel(self.model_name, device="cpu", compute_type="int8")
+                self._model = WhisperModel(self.model_name, device="cpu", compute_type="int8",
+                                           cpu_threads=max(2, min(os.cpu_count() or 4, 8)))
                 device = "cpu"
             self._device = device
         return self._model
@@ -106,7 +109,10 @@ class Transcriber:
 
 
 def _run(model, path: str, language: str | None):
-    segments, info = model.transcribe(path, beam_size=1, vad_filter=True, language=language)
+    segments, info = model.transcribe(
+        path, beam_size=1, vad_filter=True, language=language,
+        condition_on_previous_text=False, without_timestamps=True,
+    )
     return " ".join(s.text.strip() for s in segments).strip(), info
 
 

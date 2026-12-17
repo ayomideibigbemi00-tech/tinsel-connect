@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import contextlib
 import difflib
+import html
 import io
 import json
 import os
@@ -21,6 +23,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -57,6 +60,7 @@ PARTIAL_DOWNLOADS = {"crdownload", "part", "partial", "download", "tmp"}
 TEXT_EXTS = {"txt", "md", "csv", "tsv", "json", "log", "py", "js", "ts", "tsx", "jsx", "html",
              "css", "xml", "yml", "yaml", "toml", "ini", "cfg", "sql", "ps1", "sh", "bat",
              "rst", "tex", "java", "c", "cpp", "h", "cs", "go", "rs", "rb", "php"}
+VIDEO_EXTS = {"mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "flv"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".cache", ".tox",
              "dist", "build", ".idea", ".vs", "$recycle.bin", "appdata"}
 
@@ -97,7 +101,129 @@ def start_menu_dirs() -> list[Path]:
     for base in (os.environ.get("ProgramData"), os.environ.get("APPDATA")):
         if base:
             dirs.append(Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+    for base in (os.environ.get("USERPROFILE"), os.environ.get("PUBLIC")):
+        if base:
+            dirs.append(Path(base) / "Desktop")
     return dirs
+
+
+def _steam_root_dirs() -> list[Path]:
+    roots: list[Path] = []
+    if os.name == "nt":
+        with contextlib.suppress(Exception):
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+                val, _ = winreg.QueryValueEx(k, "SteamPath")
+                if val:
+                    roots.append(Path(str(val)))
+    for env_var in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_var)
+        if base:
+            roots.append(Path(base) / "Steam")
+    seen: list[Path] = []
+    for r in roots:
+        if r.is_dir() and r not in seen:
+            seen.append(r)
+    return seen
+
+
+def scan_steam_libraries(steam_roots: list[Path]) -> list[dict]:
+    """Parse Steam libraryfolders.vdf and appmanifest_*.acf to find installed games."""
+    lib_dirs: list[Path] = []
+    for root in steam_roots:
+        if root not in lib_dirs:
+            lib_dirs.append(root)
+        vdf = root / "steamapps" / "libraryfolders.vdf"
+        if vdf.is_file():
+            with contextlib.suppress(OSError):
+                text = vdf.read_text(encoding="utf-8", errors="replace")
+                for m in re.finditer(r'"path"\s+"([^"]+)"', text):
+                    p = Path(m.group(1).replace("\\\\", "\\"))
+                    if p.is_dir() and p not in lib_dirs:
+                        lib_dirs.append(p)
+    games: list[dict] = []
+    seen_ids: set[str] = set()
+    for lib in lib_dirs:
+        steamapps = lib / "steamapps"
+        if not steamapps.is_dir():
+            continue
+        for acf in steamapps.glob("appmanifest_*.acf"):
+            with contextlib.suppress(OSError):
+                text = acf.read_text(encoding="utf-8", errors="replace")
+                m_id = re.search(r'"appid"\s+"(\d+)"', text)
+                m_name = re.search(r'"name"\s+"([^"]+)"', text)
+                if not (m_id and m_name):
+                    continue
+                appid, name = m_id.group(1), m_name.group(1).strip()
+                if appid in seen_ids or "redistributable" in name.lower():
+                    continue
+                seen_ids.add(appid)
+                games.append({"name": name, "appid": appid,
+                              "uri": f"steam://rungameid/{appid}"})
+    return games
+
+
+def default_steam_games() -> list[dict]:
+    return scan_steam_libraries(_steam_root_dirs())
+
+
+def scan_epic_manifests(manifest_dir: Path) -> list[dict]:
+    """Parse Epic Games Launcher .item manifests to find installed games."""
+    if not manifest_dir.is_dir():
+        return []
+    games: list[dict] = []
+    seen: set[str] = set()
+    for item in manifest_dir.glob("*.item"):
+        with contextlib.suppress(OSError, ValueError):
+            data = json.loads(item.read_text(encoding="utf-8", errors="replace"))
+            name = (data.get("DisplayName") or "").strip()
+            ns = data.get("CatalogNamespace") or ""
+            cid = data.get("CatalogItemId") or ""
+            app = data.get("AppName") or ""
+            if not (name and ns and cid and app) or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            uri = (f"com.epicgames.launcher://apps/"
+                   f"{quote(ns)}%3A{quote(cid)}%3A{quote(app)}?action=launch&silent=true")
+            games.append({"name": name, "uri": uri})
+    return games
+
+
+def default_epic_games() -> list[dict]:
+    pd = os.environ.get("ProgramData")
+    if not pd:
+        return []
+    return scan_epic_manifests(Path(pd) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests")
+
+
+def default_app_paths() -> dict[str, str]:
+    """Read Windows App Paths registry keys (registered executables by short name)."""
+    if os.name != "nt":
+        return {}
+    found: dict[str, str] = {}
+    with contextlib.suppress(Exception):
+        import winreg
+
+        sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            with contextlib.suppress(OSError):
+                with winreg.OpenKey(hive, sub) as root:
+                    i = 0
+                    while True:
+                        try:
+                            key_name = winreg.EnumKey(root, i)
+                        except OSError:
+                            break
+                        i += 1
+                        with contextlib.suppress(OSError):
+                            with winreg.OpenKey(root, key_name) as sk:
+                                exe, _ = winreg.QueryValueEx(sk, "")
+                                exe_path = str(exe).strip().strip('"')
+                                if exe_path and os.path.exists(exe_path):
+                                    stem = Path(key_name).stem.lower()
+                                    found.setdefault(stem, exe_path)
+    return found
 
 
 def default_start_apps() -> list[dict]:
@@ -135,6 +261,41 @@ def default_press_key(vk: int) -> None:
     user32.keybd_event(vk, 0, 0x1 | 0x2, 0)  # key up
 
 
+def default_media_status() -> str | None:
+    """Return 'playing', 'paused', or None via Windows Global System Media Controls."""
+    if os.name != "nt":
+        return None
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    ps = (
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+        "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+        "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
+        "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+        "Function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); "
+        "$task = $m.Invoke($null, @($op)); $task.Wait(2000) | Out-Null; $task.Result }; "
+        "[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,"
+        "Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null; "
+        "$mgr = Await ([Windows.Media.Control."
+        "GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) "
+        "([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]); "
+        "$s = $mgr.GetCurrentSession(); "
+        "if ($s) { Write-Output $s.GetPlaybackInfo().PlaybackStatus }"
+    )
+    try:
+        res = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=4, creationflags=0x08000000,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    val = (res.stdout or "").strip().lower()
+    if val == "playing":
+        return "playing"
+    if val in {"paused", "stopped"}:
+        return "paused"
+    return None
+
+
 def default_list_windows() -> list[tuple[int, int, str]]:
     """Visible top-level windows as (handle, process id, title). Windows only."""
     if os.name != "nt":
@@ -168,6 +329,449 @@ def default_close_window(hwnd: int) -> None:
     ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
 
 
+def default_window_action(hwnd: int, action: str) -> None:
+    """Focus, minimize, maximize or restore a top-level window (Windows only)."""
+    if os.name != "nt":
+        raise ActionError("Window control is only implemented on Windows so far.")
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    sw = {"minimize": 6, "maximize": 3, "restore": 9}
+    if action in sw:
+        user32.ShowWindow(hwnd, sw[action])
+        return
+    if action == "focus":
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        # Windows blocks SetForegroundWindow from background processes unless a key
+        # event or thread attachment is present; Alt key tap is the standard gentle nudge.
+        user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU down
+        user32.keybd_event(0x12, 0, 2, 0)  # VK_MENU up
+        user32.SetForegroundWindow(hwnd)
+        return
+    raise ActionError(f"Unknown window action '{action}'.")
+
+
+def default_get_clipboard() -> str:
+    """Read plain text from the clipboard (Windows 64-bit ctypes or macOS pbpaste)."""
+    if sys.platform == "darwin":
+        res = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5, check=False)
+        return res.stdout or ""
+    if os.name != "nt":
+        raise ActionError("Clipboard access is only implemented on Windows and macOS so far.")
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    cf_unicodetext = 13
+    if not user32.IsClipboardFormatAvailable(cf_unicodetext):
+        return ""
+    if not user32.OpenClipboard(None):
+        raise ActionError("Couldn't open the clipboard right now.")
+    try:
+        handle = user32.GetClipboardData(cf_unicodetext)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def default_set_clipboard(text: str) -> None:
+    """Write plain text to the clipboard (Windows 64-bit ctypes or macOS pbcopy)."""
+    if sys.platform == "darwin":
+        subprocess.run(["pbcopy"], input=text, text=True, timeout=5, check=True)
+        return
+    if os.name != "nt":
+        raise ActionError("Clipboard access is only implemented on Windows and macOS so far.")
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    cf_unicodetext = 13
+    gmem_moveable = 0x0002
+    data = (text + "\x00").encode("utf-16-le")
+    hglobal = kernel32.GlobalAlloc(gmem_moveable, len(data))
+    if not hglobal:
+        raise ActionError("Couldn't allocate clipboard memory.")
+    ptr = kernel32.GlobalLock(hglobal)
+    if not ptr:
+        kernel32.GlobalFree(hglobal)
+        raise ActionError("Couldn't lock clipboard memory.")
+    ctypes.memmove(ptr, data, len(data))
+    kernel32.GlobalUnlock(hglobal)
+    if not user32.OpenClipboard(None):
+        kernel32.GlobalFree(hglobal)
+        raise ActionError("Couldn't open the clipboard right now.")
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(cf_unicodetext, hglobal):
+            kernel32.GlobalFree(hglobal)
+            raise ActionError("Windows refused to set the clipboard.")
+    finally:
+        user32.CloseClipboard()
+
+
+def default_set_volume(level: int) -> None:
+    """Set master speaker volume (0-100) on Windows or macOS."""
+    if sys.platform == "darwin":
+        lvl = max(0, min(100, int(level)))
+        script = (f"set volume output volume {lvl} output muted "
+                  f"{'true' if lvl <= 0 else 'false'}")
+        subprocess.run(["osascript", "-e", script], check=False, timeout=10)
+        return
+    if os.name != "nt":
+        raise ActionError("Setting exact volume is only implemented on Windows and macOS so far.")
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    scalar = max(0.0, min(1.0, level / 100.0))
+    mute_str = "$true" if level <= 0 else "$false"
+    ps = (
+        "$code = @'\n"
+        "using System; using System.Runtime.InteropServices;\n"
+        "[Guid(\"5CDF2C82-841E-4546-9722-0CF74078229A\"), "
+        "InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+        "interface IAudioEndpointVolume {\n"
+        "  int _1(); int _2(); int _3(); int _4();\n"
+        "  int SetMasterVolumeLevelScalar(float fLevel, IntPtr pguidEventContext);\n"
+        "  int _6(); int GetMasterVolumeLevelScalar(out float pfLevel);\n"
+        "  int _8(); int _9(); int _10(); int _11();\n"
+        "  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, IntPtr pguidEventContext);\n"
+        "}\n"
+        "[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), "
+        "InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+        "interface IMMDevice {\n"
+        "  int Activate(ref Guid id, int clsCtx, IntPtr actParams, "
+        "[MarshalAs(UnmanagedType.IUnknown)] out object iface);\n"
+        "}\n"
+        "[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), "
+        "InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\n"
+        "interface IMMDeviceEnumerator {\n"
+        "  int _1(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice dev);\n"
+        "}\n"
+        "[ComImport, Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")] class MMDeviceEnumerator {}\n"
+        "public class TinselAudio {\n"
+        "  public static void Set(float v, bool mute) {\n"
+        "    var en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());\n"
+        "    IMMDevice dev; int hr = en.GetDefaultAudioEndpoint(0, 0, out dev);\n"
+        "    if (hr < 0) Marshal.ThrowExceptionForHR(hr);\n"
+        "    var iid = typeof(IAudioEndpointVolume).GUID; object o;\n"
+        "    hr = dev.Activate(ref iid, 23, IntPtr.Zero, out o);\n"
+        "    if (hr < 0) Marshal.ThrowExceptionForHR(hr);\n"
+        "    var ep = (IAudioEndpointVolume)o;\n"
+        "    hr = ep.SetMasterVolumeLevelScalar(v, IntPtr.Zero);\n"
+        "    if (hr < 0) Marshal.ThrowExceptionForHR(hr);\n"
+        "    hr = ep.SetMute(mute, IntPtr.Zero);\n"
+        "    if (hr < 0) Marshal.ThrowExceptionForHR(hr);\n"
+        "  }\n"
+        "}\n"
+        "'@\n"
+        "Add-Type -TypeDefinition $code -Language CSharp\n"
+        f"[TinselAudio]::Set([float]{scalar:.4f}, {mute_str})\n"
+    )
+    res = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+    )
+    if res.returncode != 0:
+        raise ActionError(f"Couldn't set volume ({(res.stderr or '').strip()[:200]}).")
+
+
+def default_set_brightness(level: int) -> None:
+    """Set internal display brightness (0-100) on Windows via WMI."""
+    if os.name != "nt":
+        raise ActionError("Setting screen brightness is only implemented on Windows so far.")
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    ps = (
+        "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods "
+        "-ErrorAction Stop | Select-Object -First 1; "
+        f"Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness "
+        f"-Arguments @{{ Timeout = 1; Brightness = {int(level)} }} | Out-Null"
+    )
+    res = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+    )
+    if res.returncode != 0:
+        raise ActionError("Couldn't change screen brightness (external monitors often don't "
+                          "support WMI brightness).")
+
+
+def default_sleep() -> None:
+    """Suspend the laptop after a short delay so the reply reaches the phone first."""
+    if sys.platform == "darwin":
+        threading.Thread(
+            target=lambda: (time.sleep(1.5), subprocess.run(["pmset", "sleepnow"], check=False)),
+            daemon=True,
+        ).start()
+        return
+    if os.name != "nt":
+        raise ActionError("Sleep is only implemented on Windows and macOS so far.")
+    import ctypes
+
+    def _suspend():
+        time.sleep(1.5)
+        ctypes.windll.powrprof.SetSuspendState(0, 0, 0)
+
+    threading.Thread(target=_suspend, daemon=True).start()
+
+
+def default_shutdown() -> None:
+    """Shut down Windows or macOS after a short delay so the reply reaches the phone first."""
+    if sys.platform == "darwin":
+        threading.Thread(
+            target=lambda: (
+                time.sleep(1.5),
+                subprocess.run(["osascript", "-e", 'tell app "System Events" to shut down'],
+                               check=False),
+            ),
+            daemon=True,
+        ).start()
+        return
+    if os.name != "nt":
+        raise ActionError("Shutdown is only implemented on Windows and macOS so far.")
+
+    def _poweroff():
+        time.sleep(1.5)
+        exe = shutil.which("shutdown.exe") or "shutdown.exe"
+        subprocess.run([exe, "/s", "/t", "2"], check=False, creationflags=0x08000000)
+
+    threading.Thread(target=_poweroff, daemon=True).start()
+
+
+class _KeepAwakeWorker:
+    """Holds SetThreadExecutionState on a dedicated thread (Windows state is per-thread)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._enabled = False
+        self._event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def set(self, enabled: bool) -> bool:
+        if os.name != "nt":
+            raise ActionError("Keep-awake is only implemented on Windows so far.")
+        with self._lock:
+            self._enabled = enabled
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+            self._event.set()
+            return self._enabled
+
+    def _run(self) -> None:
+        import ctypes
+
+        es_continuous = 0x80000000
+        es_system_required = 0x00000001
+        es_display_required = 0x00000002
+        while True:
+            self._event.wait()
+            self._event.clear()
+            flags = (es_continuous | es_system_required | es_display_required
+                     if self._enabled else es_continuous)
+            ctypes.windll.kernel32.SetThreadExecutionState(flags)
+
+
+_KEEP_AWAKE = _KeepAwakeWorker()
+
+
+def default_notify(title: str, message: str) -> None:
+    """Show a native Windows or macOS desktop notification."""
+    if sys.platform == "darwin":
+        t_esc = title[:120].replace('"', '\\"')
+        m_esc = message[:500].replace('"', '\\"')
+        subprocess.run(["osascript", "-e",
+                        f'display notification "{m_esc}" with title "{t_esc}"'],
+                       check=False, timeout=10)
+        return
+    if os.name != "nt":
+        raise ActionError("Desktop notifications are only implemented on Windows and macOS.")
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    t_xml = html.escape(title[:120])
+    m_xml = html.escape(message[:500])
+    ps = (
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+        "ContentType = WindowsRuntime] | Out-Null; "
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, "
+        "ContentType = WindowsRuntime] | Out-Null; "
+        f"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+        f"$xml.LoadXml('<toast><visual><binding template=\"ToastText02\">"
+        f"<text id=\"1\">{t_xml}</text><text id=\"2\">{m_xml}</text>"
+        "</binding></visual></toast>'); "
+        "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml; "
+        "[Windows.UI.Notifications.ToastNotificationManager]::"
+        "CreateToastNotifier('Tinsel Connect').Show($toast)"
+    )
+    res = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+    )
+    if res.returncode != 0:
+        raise ActionError(f"Couldn't show notification ({(res.stderr or '').strip()[:200]}).")
+
+
+def default_system_toggle(setting: str, enabled: bool) -> str:
+    """Toggle Windows or macOS Dark Mode, Do Not Disturb, Bluetooth, or Wi-Fi."""
+    if sys.platform == "darwin":
+        if setting == "dark_mode":
+            val = "true" if enabled else "false"
+            script = (f'tell app "System Events" to tell appearance preferences '
+                      f'to set dark mode to {val}')
+            subprocess.run(["osascript", "-e", script], check=False, timeout=10)
+            return "Dark mode enabled." if enabled else "Light mode enabled."
+        raise ActionError(f"Toggling '{setting}' is not implemented on macOS yet.")
+    if os.name != "nt":
+        raise ActionError("System toggles are only implemented on Windows and macOS so far.")
+    if setting == "dark_mode":
+        import winreg
+
+        val = 0 if enabled else 1
+        key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+            winreg.SetValueEx(k, "AppsUseLightTheme", 0, winreg.REG_DWORD, val)
+            winreg.SetValueEx(k, "SystemUsesLightTheme", 0, winreg.REG_DWORD, val)
+        return "Dark mode enabled." if enabled else "Light mode enabled."
+    if setting == "dnd":
+        import winreg
+
+        val = 0 if enabled else 1
+        key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings"
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+            winreg.SetValueEx(k, "NOC_GLOBAL_SETTING_TOASTS_ENABLED", 0, winreg.REG_DWORD, val)
+        return "Do Not Disturb turned on." if enabled else "Do Not Disturb turned off."
+    if setting in {"bluetooth", "wifi"}:
+        exe = shutil.which("powershell.exe") or "powershell.exe"
+        state = "On" if enabled else "Off"
+        radio_kind = "Bluetooth" if setting == "bluetooth" else "WiFi"
+        ps = (
+            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+            "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | "
+            "Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 "
+            "-and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+            "Function Await($op, $t) { $m = $asTask.MakeGenericMethod($t); "
+            "$task = $m.Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }; "
+            "[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]"
+            " | Out-Null; "
+            "$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) "
+            "([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]); "
+            f"$r = $radios | Where-Object {{ $_.Kind -eq '{radio_kind}' }} | "
+            "Select-Object -First 1; "
+            f"if (-not $r) {{ throw 'No {radio_kind} radio found' }}; "
+            f"Await ($r.SetStateAsync('{state}')) "
+            "([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null"
+        )
+        if setting == "wifi" and not enabled:
+            # Delay slightly so the WebSocket result reaches the phone before Wi-Fi drops.
+            def _wifi_off():
+                time.sleep(1.2)
+                subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+                               check=False, creationflags=0x08000000)
+
+            threading.Thread(target=_wifi_off, daemon=True).start()
+            return "Turning Wi-Fi off."
+        res = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+        )
+        if res.returncode != 0:
+            raise ActionError(f"Couldn't toggle {radio_kind} ({(res.stderr or '').strip()[:200]}).")
+        label = "Bluetooth" if setting == "bluetooth" else "Wi-Fi"
+        return f"{label} turned on." if enabled else f"{label} turned off."
+    raise ActionError("Unknown setting. Use 'dark_mode', 'dnd', 'bluetooth', or 'wifi'.")
+
+
+def default_set_audio_output(device_name: str | None = None) -> dict:
+    """List or switch Windows default audio playback device."""
+    if os.name != "nt":
+        raise ActionError("Audio output switching is only implemented on Windows so far.")
+    exe = shutil.which("powershell.exe") or "powershell.exe"
+    if not device_name:
+        ps = (
+            "if (Get-Command Get-AudioDevice -ErrorAction SilentlyContinue) { "
+            "Get-AudioDevice -List | Where-Object { $_.Type -eq 'Playback' } | "
+            "Select-Object Index, Name, Default | ConvertTo-Json -Compress "
+            "} else { "
+            "Get-CimInstance Win32_SoundDevice | Select-Object Name, Status | "
+            "ConvertTo-Json -Compress }"
+        )
+        res = subprocess.run(
+            [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+            capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+        )
+        try:
+            data = json.loads(res.stdout or "[]")
+        except ValueError:
+            data = []
+        if isinstance(data, dict):
+            data = [data]
+        names = [d.get("Name", "") for d in data if isinstance(d, dict) and d.get("Name")]
+        return {"devices": names,
+                "summary": ("Audio devices: " + ", ".join(names)) if names
+                else "No audio playback devices found."}
+    safe_q = device_name.replace("'", "''")[:100]
+    ps = (
+        "if (-not (Get-Command Get-AudioDevice -ErrorAction SilentlyContinue)) { "
+        "Write-Error 'NO_MODULE'; exit 2 }; "
+        f"$d = Get-AudioDevice -List | Where-Object {{ $_.Type -eq 'Playback' -and "
+        f"$_.Name -like '*{safe_q}*' }} | Select-Object -First 1; "
+        "if (-not $d) { Write-Error 'NOT_FOUND'; exit 3 }; "
+        "Set-AudioDevice -Index $d.Index | Out-Null; Write-Output $d.Name"
+    )
+    res = subprocess.run(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output=True, text=True, timeout=15, creationflags=0x08000000,
+    )
+    if res.returncode == 2:
+        raise ActionError(
+            "Switching audio output needs the free AudioDeviceCmdlets PowerShell module: "
+            "run 'Install-Module -Name AudioDeviceCmdlets -Scope CurrentUser'."
+        )
+    if res.returncode == 3:
+        raise ActionError(f"Couldn't find an audio playback device matching '{device_name}'.")
+    if res.returncode != 0:
+        raise ActionError(f"Couldn't switch audio output ({(res.stderr or '').strip()[:200]}).")
+    chosen = (res.stdout or device_name).strip()
+    return {"device": chosen, "summary": f"Switched audio output to {chosen}."}
+
+
 BROWSERS = {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe"}
 
 
@@ -185,7 +789,23 @@ class Actions:
                  start_apps: Callable[[], list[dict]] | None = None,
                  press_key: Callable[[int], None] | None = None,
                  list_windows: Callable[[], list[tuple[int, int, str]]] | None = None,
-                 close_window: Callable[[int], None] | None = None):
+                 close_window: Callable[[int], None] | None = None,
+                 close_wait_s: float | None = None,
+                 window_action: Callable[[int, str], None] | None = None,
+                 get_clipboard_fn: Callable[[], str] | None = None,
+                 set_clipboard_fn: Callable[[str], None] | None = None,
+                 set_volume_fn: Callable[[int], None] | None = None,
+                 set_brightness_fn: Callable[[int], None] | None = None,
+                 sleep_fn: Callable[[], None] | None = None,
+                 shutdown_fn: Callable[[], None] | None = None,
+                 keep_awake_fn: Callable[[bool], bool] | None = None,
+                 steam_games: Callable[[], list[dict]] | None = None,
+                 epic_games: Callable[[], list[dict]] | None = None,
+                 app_paths: Callable[[], dict[str, str]] | None = None,
+                 notify_fn: Callable[[str, str], None] | None = None,
+                 system_toggle_fn: Callable[[str, bool], str] | None = None,
+                 set_audio_output_fn: Callable[[str | None], dict] | None = None,
+                 media_status_fn: Callable[[], str | None] | None = None):
         self.cfg = cfg
         roots = dict(cfg.roots)
         if cfg.full_access:
@@ -199,17 +819,49 @@ class Actions:
         self.press_key = press_key or default_press_key
         self.list_windows = list_windows or default_list_windows
         self.close_window = close_window or default_close_window
+        self.close_wait_s = close_wait_s
+        self.window_action_fn = window_action or default_window_action
+        self.get_clipboard_fn = get_clipboard_fn or default_get_clipboard
+        self.set_clipboard_fn = set_clipboard_fn or default_set_clipboard
+        self.set_volume_fn = set_volume_fn or default_set_volume
+        self.set_brightness_fn = set_brightness_fn or default_set_brightness
+        self.sleep_fn = sleep_fn or default_sleep
+        self.shutdown_fn = shutdown_fn or default_shutdown
+        self.keep_awake_fn = keep_awake_fn or _KEEP_AWAKE.set
+        self.steam_games_fn = steam_games or default_steam_games
+        self.epic_games_fn = epic_games or default_epic_games
+        self.app_paths_fn = app_paths or default_app_paths
+        self.notify_fn = notify_fn or default_notify
+        self.system_toggle_fn = system_toggle_fn or default_system_toggle
+        self.set_audio_output_fn = set_audio_output_fn or default_set_audio_output
+        self.media_status_fn = media_status_fn or default_media_status
         self._start_apps_cache: tuple[float, list[dict]] = (0.0, [])
+        self._games_cache: tuple[float, list[dict]] = (0.0, [])
+        self._app_paths_cache: tuple[float, dict[str, str]] = (0.0, {})
         self.current_project: str | None = None
         self._state_path = cfg.data_dir / "state.json"
         with contextlib.suppress(OSError, ValueError):
             self.current_project = json.loads(self._state_path.read_text()).get("project")
+        if (os.name == "nt" and cfg.full_access
+                and self.start_apps_fn is default_start_apps):
+            threading.Thread(target=self._warm_app_caches, daemon=True).start()
+
+    def _warm_app_caches(self) -> None:
+        with contextlib.suppress(Exception):
+            self._start_apps()
+            self._installed_games()
+            self._app_paths()
 
     # Names the hub may call. Anything else is refused.
     CAPABILITIES = ("open_project", "open_app", "close_app", "open_url", "find_files",
                     "list_folder", "read_file", "write_file", "move_file", "delete_file",
-                    "organise_folder", "run_command", "screenshot", "system_info",
-                    "send_file", "lock_screen", "media_control", "open_spotify")
+                    "organise_folder", "undo_organise", "run_command", "screenshot",
+                    "system_info", "send_file", "receive_file", "lock_screen",
+                    "media_control", "open_spotify", "list_open_windows", "window_control",
+                    "get_clipboard", "set_clipboard", "set_volume", "set_brightness",
+                    "sleep_device", "shutdown_device", "keep_awake", "notify", "system_toggle",
+                    "set_audio_output", "install_app", "uninstall_app", "update_apps",
+                    "play_video")
     FULL_ACCESS_CAPABILITIES = ("run_shell",)
 
     def capabilities(self) -> list[str]:
@@ -223,7 +875,8 @@ class Actions:
             raise ActionError(f"This computer does not allow '{action}'.")
         fn = getattr(self, action)
         try:
-            if action in {"run_command", "run_shell"}:
+            if action in {"run_command", "run_shell", "install_app", "uninstall_app",
+                          "update_apps"}:
                 return await fn(progress=progress, **params)
             return await asyncio.to_thread(fn, **params)
         except PathDenied as exc:
@@ -270,7 +923,7 @@ class Actions:
         if not spec:
             raise ActionError(f"'{app}' is not an approved app. Approved apps: "
                               f"{', '.join(sorted(self.cfg.apps))}.")
-        if spec.get("shortcut"):
+        if spec.get("shortcut") or spec.get("uri"):
             return key, spec, []
         for cand in spec.get("candidates", []):
             found = cand if os.path.isabs(cand) and os.path.exists(cand) else shutil.which(cand)
@@ -281,31 +934,42 @@ class Actions:
         raise ActionError(f"{spec.get('label', app)} doesn't seem to be installed here.")
 
     def _find_installed_app(self, app: str) -> dict | None:
-        """Full access: any installed app, found by its Start Menu name or on PATH."""
+        """Full access: any installed app or game (Start Menu, Desktop, Store, Steam,
+        Epic Games, App Paths registry, or PATH)."""
         wanted = app.strip().lower()
         if not wanted or any(c in wanted for c in "\\/:*?\"<>|"):
             return None
         shortcuts: dict[str, Path] = {}
         for base in self.shortcut_dirs:
             if base.is_dir():
-                for lnk in base.rglob("*.lnk"):
-                    if "uninstall" not in lnk.stem.lower():
-                        shortcuts.setdefault(lnk.stem.lower(), lnk)
+                for pat in ("*.lnk", "*.url"):
+                    for lnk in base.rglob(pat):
+                        if "uninstall" not in lnk.stem.lower():
+                            shortcuts.setdefault(lnk.stem.lower(), lnk)
         store = {a["name"].lower(): a for a in self._start_apps()
                  if "uninstall" not in a["name"].lower()}
-        names = list({*shortcuts, *store})
+        games = {g["name"].lower(): g for g in self._installed_games()}
+        reg_paths = self._app_paths()
+        names = list({*shortcuts, *store, *games, *reg_paths})
         match = (wanted if wanted in names else
                  next((n for n in sorted(names, key=len) if n.startswith(wanted)), None) or
                  next((n for n in sorted(names, key=len) if wanted in n), None) or
-                 next(iter(difflib.get_close_matches(wanted, names, n=1, cutoff=0.75)), None))
+                 next(iter(difflib.get_close_matches(wanted, names, n=1, cutoff=0.72)), None))
         if match in shortcuts:
             lnk = shortcuts[match]
             return {"label": lnk.stem, "shortcut": str(lnk), "process": f"{lnk.stem}.exe"}
+        if match in games:
+            g = games[match]
+            return {"label": g["name"], "uri": g["uri"]}
         if match in store:
             entry = store[match]
             # Store apps start through the AppsFolder shell namespace.
             return {"label": entry["name"], "shortcut": f"shell:AppsFolder\\{entry['appid']}",
                     "process": f"{entry['name'].split()[0]}.exe"}
+        if match in reg_paths:
+            exe_path = reg_paths[match]
+            return {"label": Path(exe_path).stem, "candidates": [exe_path],
+                    "process": Path(exe_path).name}
         exe = shutil.which(wanted)
         if exe:
             return {"label": Path(exe).stem, "candidates": [exe],
@@ -314,10 +978,12 @@ class Actions:
 
     def _not_installed(self, app: str) -> str:
         names = [a["name"] for a in self._start_apps()]
+        names += [g["name"] for g in self._installed_games()]
         for base in self.shortcut_dirs:
             if base.is_dir():
-                names += [lnk.stem for lnk in base.rglob("*.lnk")]
-        close = difflib.get_close_matches(app, names, n=3, cutoff=0.6)
+                for pat in ("*.lnk", "*.url"):
+                    names += [lnk.stem for lnk in base.rglob(pat)]
+        close = difflib.get_close_matches(app, list(dict.fromkeys(names)), n=3, cutoff=0.6)
         hint = f" Did you mean {', '.join(close)}?" if close else (
             " It may only exist as a website or phone app. Install it (for example with "
             "winget) or open its website instead.")
@@ -329,6 +995,20 @@ class Actions:
             apps = self.start_apps_fn()
             self._start_apps_cache = (time.time(), apps)
         return apps
+
+    def _installed_games(self) -> list[dict]:
+        stamp, games = self._games_cache
+        if not games or time.time() - stamp > 300:
+            games = [*self.steam_games_fn(), *self.epic_games_fn()]
+            self._games_cache = (time.time(), games)
+        return games
+
+    def _app_paths(self) -> dict[str, str]:
+        stamp, paths = self._app_paths_cache
+        if not paths or time.time() - stamp > 600:
+            paths = self.app_paths_fn()
+            self._app_paths_cache = (time.time(), paths)
+        return paths
 
     def _remember_project(self, name: str) -> None:
         self.current_project = name
@@ -349,6 +1029,11 @@ class Actions:
     def open_app(self, app: str, path: str | None = None) -> dict:
         key, spec, argv = self._app_argv(app)
         label = spec.get("label", key)
+        if spec.get("uri"):
+            if path:
+                raise ActionError(f"I can launch {label}, but not with a file argument.")
+            self.open_path_fn(spec["uri"])
+            return {"app": label, "uri": spec["uri"], "summary": f"Launched {label}."}
         if spec.get("shortcut"):
             if path:
                 raise ActionError(f"I can open {label}, but not with a file. Open the file "
@@ -369,7 +1054,7 @@ class Actions:
         where = f" with {self.sandbox.display(Path(argv[-1]))}" if path else ""
         return {"app": label, "summary": f"Opened {label}{where}."}
 
-    def close_app(self, app: str) -> dict:
+    def close_app(self, app: str, force: bool = False) -> dict:
         try:
             key, spec, _ = self._app_argv(app)
         except ActionError:
@@ -384,12 +1069,39 @@ class Actions:
         # First choice: close its windows, as if you clicked X. This also covers web apps
         # (Snapchat, installed from Edge/Chrome) that have no process of their own.
         windows = self._matching_windows(app, {p.pid for p in procs})
-        if windows:
+        if windows and not force:
             for hwnd, _pid, _title in windows:
                 self.close_window(hwnd)
-            n = len(windows)
-            return {"closed_windows": n, "windows": [t for _, _, t in windows][:10],
-                    "summary": f"Closed {label} ({n} window{'s' if n != 1 else ''})."}
+            wait_s = (self.close_wait_s if self.close_wait_s is not None
+                      else (1.2 if self.close_window is default_close_window else 0.0))
+            still_open: list[str] = []
+            if wait_s > 0:
+                targets = {hwnd: title for hwnd, _pid, title in windows}
+                deadline = time.monotonic() + wait_s
+                while True:
+                    live = {h for h, _p, _t in self.list_windows()}
+                    remaining = [targets[h] for h in targets if h in live]
+                    if not remaining or time.monotonic() >= deadline:
+                        still_open = remaining
+                        break
+                    time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+            closed_count = len(windows) - len(still_open)
+            if not still_open:
+                n = len(windows)
+                return {"closed_windows": n, "windows": [t for _, _, t in windows][:10],
+                        "summary": f"Closed {label} ({n} window{'s' if n != 1 else ''})."}
+            if not procs:
+                return {
+                    "closed_windows": closed_count,
+                    "still_open": still_open[:10],
+                    "windows": [t for _, _, t in windows][:10],
+                    "summary": (
+                        f"Asked {label} to close, but {len(still_open)} window"
+                        f"{'s' if len(still_open) != 1 else ''} stayed open."
+                    ),
+                }
+            # Windows stayed open (e.g. minimized to tray); fall through to force-closing
+            # the app's own processes immediately.
         if not procs:
             return {"summary": f"{label} wasn't running."}
         import psutil
@@ -400,7 +1112,7 @@ class Actions:
                 proc.terminate()
                 closed += 1
         shown = sorted({(p.info.get("name") or "") for p in procs})
-        return {"closed": closed, "processes": shown,
+        return {"closed": closed, "processes": shown, "forced": bool(force or windows),
                 "summary": f"Closed {label} ({closed} process{'es' if closed != 1 else ''})."}
 
     def _matching_windows(self, app: str, pids: set[int]) -> list[tuple[int, int, str]]:
@@ -665,8 +1377,11 @@ class Actions:
             ext = e.name.rsplit(".", 1)[-1].lower() if "." in e.name else ""
             if ext in PARTIAL_DOWNLOADS or e.name.lower() in {"desktop.ini", "thumbs.db"}:
                 continue
-            if now - e.stat().st_mtime < 120:
-                continue  # probably still downloading or in use
+            try:
+                if now - e.stat().st_mtime < 120:
+                    continue  # probably still downloading or in use
+            except OSError:
+                continue
             plan.append({"file": e.name, "to": category_for(e.name)})
         counts: dict[str, int] = {}
         for p in plan:
@@ -721,8 +1436,12 @@ class Actions:
         if not exe:
             raise ActionError(f"'{argv[0]}' isn't installed or isn't on PATH.")
         argv[0] = exe
+        limit = max(5, int(self.cfg.command_timeout_s))
         started = time.time()
-        code, out = await _stream(argv, cwd, progress)
+        try:
+            code, out = await asyncio.wait_for(_stream(argv, cwd, progress), limit)
+        except TimeoutError as exc:
+            raise ActionError(f"'{name}' was stopped after {limit} seconds.") from exc
         tail = "\n".join(out)[-4000:]
         label = spec.get("label", name)
         ok_word = "passed" if name == "tests" else "finished"
@@ -846,6 +1565,9 @@ class Actions:
             raise ActionError(f"Unknown media action '{action}'. Try: "
                               f"{', '.join(MEDIA_KEYS)}.")
         count = max(1, min(int(times or 1), 25 if key.startswith("volume") else 5))
+        prev_status = (self.media_status_fn()
+                       if key == "play_pause" and self.press_key is default_press_key
+                       else None)
         for _ in range(count):
             self.press_key(MEDIA_KEYS[key])
             if count > 1:
@@ -854,7 +1576,14 @@ class Actions:
                  "previous": "Went back a track", "stop": "Stopped playback",
                  "volume_up": "Turned the volume up", "volume_down": "Turned the volume down",
                  "mute": "Toggled mute"}[key]
-        return {"action": key, "times": count, "summary": f"{words}."}
+        out: dict[str, Any] = {"action": key, "times": count, "summary": f"{words}."}
+        if key == "play_pause" and prev_status in {"playing", "paused"}:
+            now_playing = prev_status != "playing"
+            out["playing"] = now_playing
+            out["summary"] = "Resumed playback." if now_playing else "Paused playback."
+        elif key == "stop":
+            out["playing"] = False
+        return out
 
     def open_spotify(self, query: str | None = None, uri: str | None = None) -> dict:
         """Open Spotify on a search, or on a spotify: link, in the desktop app."""
@@ -877,13 +1606,379 @@ class Actions:
         return {"query": q, "summary": f"Opened a Spotify search for '{q}'."}
 
     def lock_screen(self) -> dict:
+        if sys.platform == "darwin":
+            subprocess.run(["pmset", "displaysleepnow"], check=False, timeout=5)
+            return {"summary": "Locked the Mac."}
         if os.name != "nt":
-            raise ActionError("Locking is only implemented on Windows so far.")
+            raise ActionError("Locking is only implemented on Windows and macOS so far.")
         import ctypes
 
         if not ctypes.windll.user32.LockWorkStation():
             raise ActionError("Windows refused to lock the screen.")
         return {"summary": "Locked the laptop."}
+
+    # ---- window management ----------------------------------------------------------
+    def list_open_windows(self) -> dict:
+        """List visible top-level windows on the laptop."""
+        wins = self.list_windows()
+        items = []
+        proc_names: dict[int, str] = {}
+        try:
+            import psutil
+
+            for _hwnd, pid, _title in wins:
+                if pid not in proc_names:
+                    with contextlib.suppress(psutil.Error):
+                        proc_names[pid] = psutil.Process(pid).name()
+        except ImportError:
+            pass
+        for _hwnd, pid, title in wins[:50]:
+            items.append({"title": title, "process": proc_names.get(pid, ""), "pid": pid})
+        if not items:
+            return {"windows": [], "summary": "No open windows found."}
+        lines = [f"- {w['title']}" + (f" ({w['process']})" if w["process"] else "")
+                 for w in items[:15]]
+        return {"windows": items, "count": len(items),
+                "summary": f"{len(items)} open window(s):\n" + "\n".join(lines)}
+
+    def window_control(self, app: str, action: str = "focus") -> dict:
+        """Focus, minimize, maximize, or restore an application's window."""
+        act = action.strip().lower()
+        act = {"minimise": "minimize", "maximise": "maximize", "bring_to_front": "focus",
+               "show": "focus", "switch": "focus"}.get(act, act)
+        if act not in {"focus", "minimize", "maximize", "restore"}:
+            raise ActionError("Window action must be focus, minimize, maximize, or restore.")
+        try:
+            key, spec, _ = self._app_argv(app)
+        except ActionError:
+            if not self.cfg.full_access:
+                raise
+            key, spec = app.strip(), {}
+        label = spec.get("label", key)
+        names = {spec["process"].lower()} if spec.get("process") else set()
+        procs = self._matching_processes(app, names)
+        windows = self._matching_windows(app, {p.pid for p in procs})
+        if not windows:
+            raise ActionError(f"I couldn't find an open window for {label}.")
+        targets = windows[:1] if act == "focus" else windows
+        for hwnd, _pid, _title in targets:
+            self.window_action_fn(hwnd, act)
+        verb = {"focus": "Focused", "minimize": "Minimized",
+                "maximize": "Maximized", "restore": "Restored"}[act]
+        return {"app": label, "action": act, "windows": [t for _, _, t in targets][:10],
+                "summary": f"{verb} {label}."}
+
+    # ---- clipboard ------------------------------------------------------------------
+    def get_clipboard(self) -> dict:
+        text = self.get_clipboard_fn()
+        if not text:
+            return {"text": "", "chars": 0, "summary": "The laptop clipboard is empty."}
+        return {"text": text[:20_000], "chars": len(text), "truncated": len(text) > 20_000,
+                "summary": f"Clipboard ({len(text)} chars): {text[:300]}"}
+
+    def set_clipboard(self, text: str) -> dict:
+        if len(text) > 100_000:
+            raise ActionError("That text is too large for the clipboard.")
+        self.set_clipboard_fn(text)
+        return {"chars": len(text), "summary": f"Copied {len(text)} characters to the clipboard."}
+
+    # ---- undo organise --------------------------------------------------------------
+    def undo_organise(self) -> dict:
+        """Undo the most recent organise_folder operation."""
+        if not self.cfg.undo_dir.is_dir():
+            raise ActionError("There is no folder organisation to undo.")
+        logs = sorted(
+            (p for p in self.cfg.undo_dir.glob("organise-*.json")
+             if not p.name.endswith(".applied.json")),
+            reverse=True,
+        )
+        if not logs:
+            raise ActionError("There is no folder organisation to undo.")
+        latest = logs[0]
+        try:
+            moves = json.loads(latest.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ActionError("Couldn't read the undo log.") from exc
+        restored, skipped = 0, 0
+        touched_dirs: set[Path] = set()
+        for entry in reversed(moves):
+            src = Path(entry["from"])
+            dst = Path(entry["to"])
+            if not src.exists() or dst.exists():
+                skipped += 1
+                continue
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+                touched_dirs.add(src.parent)
+                restored += 1
+            except OSError:
+                skipped += 1
+        for d in touched_dirs:
+            with contextlib.suppress(OSError):
+                if d.is_dir() and not any(d.iterdir()):
+                    d.rmdir()
+        with contextlib.suppress(OSError):
+            latest.rename(latest.with_suffix(".applied.json"))
+        extra = f" ({skipped} skipped)" if skipped else ""
+        return {"restored": restored, "skipped": skipped, "undo_log": latest.name,
+                "summary": f"Restored {restored} file(s){extra}."}
+
+    # ---- power and display ----------------------------------------------------------
+    def set_volume(self, level: int) -> dict:
+        lvl = max(0, min(100, int(level)))
+        self.set_volume_fn(lvl)
+        return {"level": lvl, "summary": f"Set volume to {lvl}%."}
+
+    def set_brightness(self, level: int) -> dict:
+        lvl = max(0, min(100, int(level)))
+        self.set_brightness_fn(lvl)
+        return {"level": lvl, "summary": f"Set screen brightness to {lvl}%."}
+
+    def sleep_device(self) -> dict:
+        self.sleep_fn()
+        return {"summary": "Putting the laptop to sleep."}
+
+    def shutdown_device(self) -> dict:
+        self.shutdown_fn()
+        return {"summary": "Shutting down the laptop."}
+
+    def keep_awake(self, enabled: bool = True) -> dict:
+        state = self.keep_awake_fn(bool(enabled))
+        return {"enabled": state,
+                "summary": ("Keeping the laptop awake (sleep and screen lock paused)."
+                            if state else "Normal sleep settings restored.")}
+
+    # ---- phone-to-laptop upload, notifications & system toggles ----------------------
+    def receive_file(self, filename: str, data_b64: str, folder: str = "Downloads",
+                     overwrite: bool = False) -> dict:
+        """Save a file uploaded from the user's phone into an approved folder."""
+        clean_name = Path(filename or "").name.strip()
+        bad_chars = '\\/:*?"<>|'
+        if not clean_name or clean_name in {".", ".."} or any(c in clean_name for c in bad_chars):
+            raise ActionError("Invalid filename.")
+        if self.sandbox.is_denied_name(clean_name):
+            raise ActionError(f"Saving '{clean_name}' is blocked by the deny list.")
+        try:
+            raw = base64.b64decode(data_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ActionError("Invalid base64 file data.") from exc
+        if len(raw) > self.cfg.max_send_bytes:
+            raise ActionError(f"That file is too large ({_human(len(raw))}).")
+        dest_dir = self.sandbox.resolve(folder or "Downloads")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = self.sandbox.resolve(f"{(folder or 'Downloads').rstrip('/')}/{clean_name}")
+        if dest.exists() and not overwrite:
+            n = 1
+            stem, suf = dest.stem, dest.suffix
+            while dest.exists():
+                dest = dest.parent / f"{stem} ({n}){suf}"
+                n += 1
+        dest.write_bytes(raw)
+        shown = self.sandbox.display(dest)
+        return {"path": shown, "name": dest.name, "size": len(raw),
+                "summary": f"Saved {dest.name} to {shown} ({_human(len(raw))})."}
+
+    def notify(self, title: str, message: str) -> dict:
+        t = (title or "Tinsel Connect").strip()[:120]
+        m = (message or "").strip()[:500]
+        if not m:
+            raise ActionError("Notification message cannot be empty.")
+        self.notify_fn(t, m)
+        return {"title": t, "message": m, "summary": f"Sent notification '{t}' to the laptop."}
+
+    def system_toggle(self, setting: str, enabled: bool) -> dict:
+        key = setting.strip().lower().replace(" ", "_").replace("-", "_")
+        key = {"dark": "dark_mode", "darkmode": "dark_mode", "theme": "dark_mode",
+               "do_not_disturb": "dnd", "focus_assist": "dnd", "quiet": "dnd",
+               "bt": "bluetooth", "wi_fi": "wifi", "wireless": "wifi"}.get(key, key)
+        if key not in {"dark_mode", "dnd", "bluetooth", "wifi"}:
+            raise ActionError("Unknown setting. Choose dark_mode, dnd, bluetooth, or wifi.")
+        summary = self.system_toggle_fn(key, bool(enabled))
+        return {"setting": key, "enabled": bool(enabled), "summary": summary}
+
+    def set_audio_output(self, device_name: str | None = None) -> dict:
+        return self.set_audio_output_fn((device_name or "").strip() or None)
+
+    def play_video(self, query: str | None = None, folder: str | None = None,
+                   list_only: bool = False) -> dict:
+        """Find a playable video file on the laptop and open it (or list matches)."""
+        tops: list[Path] = []
+        if folder:
+            tops.append(self.sandbox.resolve(folder, must_exist=True))
+        else:
+            candidates = []
+            if self.cfg.full_access:
+                candidates.append(Path(self.cfg.home) / "Videos")
+            for k in ("Downloads", "Desktop", "Documents"):
+                if k in self.cfg.roots:
+                    candidates.append(Path(self.cfg.roots[k]))
+            for p in candidates:
+                if p.is_dir() and p not in tops:
+                    tops.append(p)
+        q = " ".join((query or "").lower().split())
+        if q in {"", "latest", "newest", "recent", "last", "any"}:
+            tokens: list[str] = []
+        else:
+            tokens = [t for t in re.split(r"[^a-z0-9]+", q) if len(t) > 1]
+        hits: list[tuple[int, float, int, Path]] = []
+        seen: set[str] = set()
+        for top in tops:
+            for e in self._walk(top):
+                if e.path in seen:
+                    continue
+                ext = e.name.rsplit(".", 1)[-1].lower() if "." in e.name else ""
+                if ext not in VIDEO_EXTS:
+                    continue
+                low = e.name.lower()
+                if tokens:
+                    score = sum(1 for tok in tokens if tok in low)
+                    if score == 0:
+                        continue
+                else:
+                    score = 1
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                seen.add(e.path)
+                hits.append((score, st.st_mtime, st.st_size, Path(e.path)))
+        if not hits:
+            what = f" matching '{query}'" if tokens else ""
+            raise ActionError(f"I couldn't find any playable videos{what} on this laptop.")
+        hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        listed = [{"path": self.sandbox.display(p), "name": p.name, "size": sz}
+                  for _, _, sz, p in hits[:15]]
+        if list_only:
+            lines = "\n".join(f"- {v['path']} ({_human(v['size'])})" for v in listed[:10])
+            return {"videos": listed, "total": len(hits),
+                    "summary": f"Found {len(hits)} playable video(s):\n{lines}"}
+        best = hits[0][3]
+        self.open_path_fn(str(best))
+        shown = self.sandbox.display(best)
+        return {"playing": shown, "name": best.name, "videos": listed[:5],
+                "summary": f"Playing {best.name} ({shown})."}
+
+    async def uninstall_app(self, app: str,
+                            progress: Callable[[str], Any] | None = None) -> dict:
+        """Uninstall an app via winget."""
+        if os.name != "nt":
+            raise ActionError("Uninstalling apps via winget is only implemented on Windows.")
+        query = " ".join((app or "").split())
+        if not query or len(query) > 100 or any(c in query for c in "&|;<>`\n\r"):
+            raise ActionError("Invalid app name.")
+        winget = shutil.which("winget") or shutil.which("winget.exe")
+        if not winget:
+            raise ActionError("winget isn't installed on this laptop.")
+        flags = ["--accept-source-agreements", "--disable-interactivity"]
+        started = time.time()
+        try:
+            code, out = await asyncio.wait_for(
+                _stream([winget, "uninstall", "--name", query, *flags],
+                        Path(self.cfg.home), progress), 600)
+        except TimeoutError as exc:
+            raise ActionError(f"Uninstalling {query} timed out after 10 minutes.") from exc
+        if code != 0:
+            try:
+                code, out = await asyncio.wait_for(
+                    _stream([winget, "uninstall", query, *flags],
+                            Path(self.cfg.home), progress), 600)
+            except TimeoutError as exc:
+                raise ActionError(f"Uninstalling {query} timed out after 10 minutes.") from exc
+        self._start_apps_cache = (0.0, [])
+        self._app_paths_cache = (0.0, {})
+        tail = "\n".join(out)[-3000:]
+        last = next((x for x in reversed(out) if x.strip()), "(no output)")
+        result = {"app": query, "exit_code": code, "seconds": round(time.time() - started, 1),
+                  "output_tail": tail,
+                  "summary": (f"Uninstalled {query}." if code == 0
+                              else f"Couldn't uninstall {query} (exit code {code}): {last[:250]}")}
+        if code != 0:
+            raise ActionResultError(result["summary"], result)
+        return result
+
+    async def update_apps(self, app: str | None = None,
+                          progress: Callable[[str], Any] | None = None) -> dict:
+        """Update one app or all installed apps via winget upgrade."""
+        if os.name != "nt":
+            raise ActionError("Updating apps via winget is only implemented on Windows.")
+        winget = shutil.which("winget") or shutil.which("winget.exe")
+        if not winget:
+            raise ActionError("winget isn't installed on this laptop.")
+        query = " ".join((app or "").split())
+        if query and (len(query) > 100 or any(c in query for c in "&|;<>`\n\r")):
+            raise ActionError("Invalid app name.")
+        flags = ["--accept-source-agreements", "--accept-package-agreements",
+                 "--disable-interactivity"]
+        args = (["upgrade", "--name", query, *flags] if query
+                else ["upgrade", "--all", *flags])
+        started = time.time()
+        try:
+            code, out = await asyncio.wait_for(
+                _stream([winget, *args], Path(self.cfg.home), progress), 900)
+        except TimeoutError as exc:
+            raise ActionError("Updating apps timed out after 15 minutes.") from exc
+        tail = "\n".join(out)[-3000:]
+        last = next((x for x in reversed(out) if x.strip()), "(no output)")
+        label = query or "apps"
+        result = {"app": query or "all", "exit_code": code,
+                  "seconds": round(time.time() - started, 1), "output_tail": tail,
+                  "summary": (f"Updated {label}." if code == 0
+                              else f"Update finished with exit code {code}: {last[:250]}")}
+        if code != 0:
+            raise ActionResultError(result["summary"], result)
+        return result
+
+    async def install_app(self, app: str,
+                          progress: Callable[[str], Any] | None = None) -> dict:
+        """Install an app via winget with agreements auto-accepted (no interactive hang)."""
+        if os.name != "nt":
+            raise ActionError("Installing apps via winget is only implemented on Windows.")
+        query = " ".join((app or "").split())
+        if not query or len(query) > 100 or any(c in query for c in "&|;<>`\n\r"):
+            raise ActionError("Invalid app name.")
+        winget = shutil.which("winget") or shutil.which("winget.exe")
+        if not winget:
+            raise ActionError("winget isn't installed on this laptop.")
+        flags = ["--accept-source-agreements", "--accept-package-agreements",
+                 "--disable-interactivity"]
+        started = time.time()
+
+        async def _run_winget(args: list[str]) -> tuple[int, list[str]]:
+            try:
+                return await asyncio.wait_for(
+                    _stream([winget, "install", *args, *flags], Path(self.cfg.home), progress),
+                    600,
+                )
+            except TimeoutError as exc:
+                raise ActionError(f"Installing {query} timed out after 10 minutes.") from exc
+
+        # Prefer the winget source first to avoid ambiguity with msstore duplicates.
+        code, out = await _run_winget(["--name", query, "--source", "winget"])
+        if code != 0:
+            code, out = await _run_winget([query, "--source", "winget"])
+        if code != 0 and any("Multiple packages found" in line for line in out):
+            picked = _pick_winget_match(out)
+            if picked:
+                pkg_id, src = picked
+                code, out = await _run_winget(["--id", pkg_id, "--exact", "--source", src])
+        if code != 0:
+            # Final fallback: try Microsoft Store source (for Store-only apps).
+            code2, out2 = await _run_winget(["--name", query, "--source", "msstore"])
+            if code2 == 0:
+                code, out = code2, out2
+        tail = "\n".join(out)[-3000:]
+        last = next((x for x in reversed(out) if x.strip()), "(no output)")
+        # Clear discovery caches so open_app finds the newly installed app immediately.
+        self._start_apps_cache = (0.0, [])
+        self._app_paths_cache = (0.0, {})
+        result = {"app": query, "exit_code": code, "seconds": round(time.time() - started, 1),
+                  "output_tail": tail,
+                  "summary": (f"Installed {query}." if code == 0
+                              else f"Couldn't install {query} (exit code {code}): {last[:250]}")}
+        if code != 0:
+            raise ActionResultError(result["summary"], result)
+        return result
 
 
 class ActionResultError(ActionError):
@@ -892,6 +1987,21 @@ class ActionResultError(ActionError):
     def __init__(self, message: str, output: dict):
         super().__init__(message)
         self.output = output
+
+
+def _pick_winget_match(lines: list[str]) -> tuple[str, str] | None:
+    """Pick the first (id, source) from a winget 'Multiple packages found' table."""
+    after_sep = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("---"):
+            after_sep = True
+            continue
+        if after_sep and s and not s.startswith("Specify"):
+            parts = s.split()
+            if len(parts) >= 3 and parts[-1] in {"winget", "msstore"}:
+                return parts[-2], parts[-1]
+    return None
 
 
 def _shell_argv(command: str) -> list[str]:

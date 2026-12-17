@@ -164,6 +164,84 @@ class SpotifyClient:
         return {"uri": found["uri"], "playing": found["name"],
                 "summary": f"Playing {found['name']}{where} on Spotify."}
 
+    async def queue(self, query: str) -> dict:
+        """Add a track to the user's Spotify playback queue."""
+        found = await self.find(query, "track")
+        if found["kind"] != "track":
+            raise SpotifyError("Spotify can only queue individual tracks (not albums/playlists).")
+        params = {"uri": found["uri"]}
+        resp = await self._api("POST", "/me/player/queue", params=params)
+        device_name = None
+        if resp.status_code == 404:
+            device = await self._pick_device()
+            device_name = device["name"]
+            resp = await self._api("POST", "/me/player/queue",
+                                   params={**params, "device_id": device["id"]})
+        if resp.status_code not in (200, 202, 204):
+            raise SpotifyError(f"Spotify couldn't queue that track: {_error_text(resp)}")
+        where = f" on {device_name}" if device_name else ""
+        return {"uri": found["uri"], "queued": found["name"],
+                "summary": f"Added {found['name']} to your Spotify queue{where}."}
+
+    async def get_queue(self, query: str | None = None, skip_if_playing: bool = False) -> dict:
+        """Inspect the user's current Spotify playback queue (and optionally skip a track)."""
+        resp = await self._api("GET", "/me/player/queue")
+        if resp.status_code != 200:
+            raise SpotifyError(f"Couldn't read Spotify queue: {_error_text(resp)}")
+        data = resp.json() or {}
+        cur = data.get("currently_playing")
+        raw_q = [i for i in (data.get("queue") or []) if isinstance(i, dict)]
+
+        def _fmt_track(item: dict | None) -> str:
+            if not isinstance(item, dict):
+                return ""
+            name = item.get("name") or ""
+            by = ", ".join(a["name"] for a in item.get("artists") or [] if a.get("name"))
+            return f"{name} by {by}" if by else name
+
+        def _track_obj(item: dict | None) -> dict | None:
+            if not isinstance(item, dict) or not item.get("name"):
+                return None
+            by = ", ".join(a["name"] for a in item.get("artists") or [] if a.get("name"))
+            return {"name": item["name"], "artists": by, "uri": item.get("uri") or "",
+                    "label": _fmt_track(item)}
+
+        cur_obj = _track_obj(cur)
+        q_objs = [t for t in (_track_obj(i) for i in raw_q[:20]) if t]
+        cur_name = cur_obj["label"] if cur_obj else ""
+        q_names = [t["label"] for t in q_objs]
+        if query:
+            needle = query.strip().lower()
+            if cur_name and needle in cur_name.lower():
+                if skip_if_playing:
+                    s_resp = await self._api("POST", "/me/player/next")
+                    if s_resp.status_code in (200, 202, 204):
+                        return {"skipped": cur_name, "currently_playing": cur_name,
+                                "summary": f"Skipped '{cur_name}' on Spotify."}
+                return {"currently_playing": cur_name, "position": 0,
+                        "summary": f"'{cur_name}' is currently playing on Spotify."}
+            for idx, name in enumerate(q_names, start=1):
+                if needle in name.lower():
+                    return {
+                        "currently_playing": cur_name, "found": name, "position": idx,
+                        "summary": (f"'{name}' is #{idx} up next in your Spotify queue. "
+                                    "Spotify's API doesn't allow deleting upcoming queue items, "
+                                    "so remove it in the Spotify app or skip it when it plays."),
+                    }
+            return {"currently_playing": cur_name, "queue": q_names[:10],
+                    "summary": f"I didn't find '{query}' in your current Spotify queue."}
+        lines = []
+        if cur_name:
+            lines.append(f"Now playing: {cur_name}")
+        if q_names:
+            lines.append("Up next:\n" + "\n".join(f"{i + 1}. {n}"
+                                                  for i, n in enumerate(q_names[:10])))
+        else:
+            lines.append("Your Spotify queue is empty.")
+        return {"currently_playing": cur_name, "current": cur_obj,
+                "queue": q_names[:10], "items": q_objs[:15],
+                "summary": "\n".join(lines)}
+
     async def _pick_device(self) -> dict:
         resp = await self._api("GET", "/me/player/devices")
         devices = (resp.json().get("devices") or []) if resp.status_code == 200 else []

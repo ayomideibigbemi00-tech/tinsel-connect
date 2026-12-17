@@ -14,6 +14,7 @@ you.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -115,6 +116,7 @@ class AgentConfig:
         "*.kdbx", "*.ovpn", "credentials*", ".git-credentials", ".netrc", "*.sqlite-wal",
         "appdata", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker"])
     shell_timeout_s: int = 300
+    command_timeout_s: int = 600
     max_read_bytes: int = 5_000_000
     max_send_bytes: int = 25_000_000
     screenshot_max_width: int = 1920
@@ -158,11 +160,32 @@ class AgentConfig:
             "access": self.access,
             "platform": f"{platform.system()} {platform.release()}",
             "hostname": socket.gethostname(),
+            "mac_addresses": _local_mac_addresses(),
             "roots": sorted({*self.roots, "Home"} if self.full_access else self.roots),
             "projects": sorted(self.projects),
             "apps": sorted(self.apps),
             "commands": sorted(self.commands),
         }
+
+
+def _local_mac_addresses() -> list[str]:
+    """Return physical-looking MAC addresses (for Wake-on-LAN from an always-on hub)."""
+    macs: list[str] = []
+    with contextlib.suppress(Exception):
+        import psutil
+
+        af_link = getattr(psutil, "AF_LINK", None)
+        if af_link is not None:
+            for addrs in psutil.net_if_addrs().values():
+                for a in addrs:
+                    if a.family == af_link and a.address:
+                        norm = a.address.replace("-", ":").upper()
+                        parts = norm.split(":")
+                        if (len(parts) == 6 and all(len(p) == 2 for p in parts)
+                                and norm not in {"00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"}
+                                and norm not in macs):
+                            macs.append(norm)
+    return macs[:8]
 
 
 def load_agent_config(data_dir: Path | None = None) -> AgentConfig:

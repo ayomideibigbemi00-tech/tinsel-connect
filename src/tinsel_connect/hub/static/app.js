@@ -116,6 +116,14 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function applyTheme(name) {
+  const isNova = (name || "").trim().toLowerCase() === "nova";
+  if (isNova) document.documentElement.dataset.theme = "nova";
+  else delete document.documentElement.dataset.theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", isNova ? "#1a1118" : "#0B1F4D");
+}
+
 function signOut(reason) {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(CONV_KEY);
@@ -193,14 +201,36 @@ function onEvent(ev) {
       break;
     case "message":
       if (ev.conversation_id === state.convId) {
+        if (ev.message?.role === "assistant") state.streamText = "";
         const i = state.messages.findIndex((m) => m.id === ev.message.id);
         if (i >= 0) state.messages[i] = ev.message; else state.messages.push(ev.message);
         if (ev.message.role === "assistant" && ev.message.content && !ev.message.tool_calls) speak(ev.message.content);
         renderChatTimeline();
       }
       break;
+    case "assistant_chunk":
+      if (ev.conversation_id === state.convId && ev.token) {
+        state.streamText = (state.streamText || "") + ev.token;
+        renderChatTimeline();
+      }
+      break;
     case "task":
       state.tasks.set(ev.task.id, ev.task);
+      if (ev.task.status === "succeeded") {
+        if (ev.task.tool === "media_control" && typeof ev.task.result?.playing === "boolean") {
+          state.mediaPlaying = ev.task.result.playing;
+          renderQuickBar();
+        } else if (ev.task.tool === "spotify_play" && !ev.task.params?.queue) {
+          state.mediaPlaying = true;
+          renderQuickBar();
+        } else if (ev.task.tool === "system_toggle" && ev.task.result?.setting === "dark_mode") {
+          state.darkMode = !!ev.task.result.enabled;
+          renderQuickBar();
+        } else if (ev.task.tool === "keep_awake" && typeof ev.task.result?.enabled === "boolean") {
+          state.keepAwake = ev.task.result.enabled;
+          renderQuickBar();
+        }
+      }
       if (state.page === "chat" && ev.task.conversation_id === state.convId) renderChatTimeline();
       if (state.page === "tasks") renderPage();
       renderNav();
@@ -213,13 +243,19 @@ function onEvent(ev) {
       if (state.page === "chat") renderChatTimeline();
       break;
     case "assistant_status":
-      if (ev.conversation_id === state.convId) { state.status = ev.status; renderChatTimeline(); renderComposer(); }
+      if (ev.conversation_id === state.convId) {
+        state.status = ev.status;
+        if (ev.status === "idle") state.streamText = "";
+        renderChatTimeline();
+        renderComposer();
+      }
       break;
     case "device":
       loadDevices().then(() => { renderTopbar(); if (state.page === "devices") renderPage(); });
       break;
     case "settings":
       state.settings = ev.settings;
+      applyTheme(state.settings.assistant_name);
       renderTopbar();
       break;
   }
@@ -409,14 +445,48 @@ function renderPage() {
   fn(main);
 }
 
+function quickActions() {
+  const paused = state.mediaPlaying === false;
+  const darkOn = state.darkMode === true;
+  const awakeOn = state.keepAwake === true;
+  return [
+    ["📸 Screen", "Take a screenshot"],
+    [paused ? "▶ Play" : "⏸ Pause", paused ? "Resume the music" : "Pause the music", () => {
+      state.mediaPlaying = paused;
+      renderQuickBar();
+    }],
+    [darkOn ? "☀️ Light" : "🌙 Dark", darkOn ? "Turn off dark mode" : "Turn on dark mode", () => {
+      state.darkMode = !darkOn;
+      renderQuickBar();
+    }],
+    [awakeOn ? "😴 Allow sleep" : "☕ Awake", awakeOn ? "Allow sleep" : "Keep my laptop awake", () => {
+      state.keepAwake = !awakeOn;
+      renderQuickBar();
+    }],
+    ["📋 Clip", "Read clipboard"],
+    ["🔒 Lock", "Lock my laptop"],
+  ];
+}
+
+function renderQuickBar() {
+  const bar = $("#quick-bar");
+  if (!bar) return;
+  bar.replaceChildren(...quickActions().map(([label, cmd, after]) => el("button", {
+    type: "button", class: "quick-chip", text: label,
+    onclick: () => { if (after) after(); sendText(cmd); },
+  })));
+}
+
 // ---------------------------------------------------------------- chat
 function renderChat(main) {
   main.replaceChildren(el("div", { class: "chat" },
     el("div", { class: "chat-header", id: "conv-picker" }),
     el("div", { class: "chat-scroll", id: "chat-scroll" }, el("div", { class: "chat-inner", id: "timeline" })),
+    el("div", { class: "quick-bar", id: "quick-bar" }),
     el("form", { class: "composer", id: "composer", onsubmit: (e) => { e.preventDefault(); submitComposer(); } }),
   ));
   renderConvPicker();
+  renderQuickBar();
   renderChatTimeline();
   renderComposer(true);
 }
@@ -487,7 +557,9 @@ function renderChatTimeline() {
     return;
   }
   const nodes = items.map((it) => it.kind === "msg" ? messageNode(it.m) : taskCard(it.task));
-  if (["thinking", "working"].includes(state.status)) {
+  if (state.streamText) {
+    nodes.push(el("div", { class: "msg assistant" }, el("div", { class: "bubble" }, ...linkify(state.streamText))));
+  } else if (["thinking", "working"].includes(state.status)) {
     nodes.push(el("div", { class: "msg assistant" }, el("div", { class: "bubble typing", "aria-label": "Working" }, el("i"), el("i"), el("i"))));
   }
   const scroller = $("#chat-scroll");
@@ -541,9 +613,9 @@ async function decide(id, verb) {
   } catch (e) { toast(e.message, true); }
 }
 
-// ---------------------------------------------------------------- tasks / files / activity
+// ---------------------------------------------------------------- tasks / files / schedules / activity
 async function renderTasks(main) {
-  const tabs = el("div", { class: "chips" }, ...[["tasks", "Tasks"], ["files", "Files"], ["activity", "Activity log"]].map(([id, label]) =>
+  const tabs = el("div", { class: "chips" }, ...[["tasks", "Tasks"], ["schedules", "Schedules"], ["files", "Files"], ["activity", "Activity log"]].map(([id, label]) =>
     el("button", { "aria-pressed": String(state.taskTab === id), onclick: () => { state.taskTab = id; renderPage(); } }, label)));
   const body = el("div", { class: "narrow" });
   main.replaceChildren(el("div", { class: "page" }, el("div", { class: "narrow" }, el("h2", { text: "Tasks and activity" }), tabs), body));
@@ -554,7 +626,56 @@ async function renderTasks(main) {
     body.append(el("h3", { text: "History" }));
     const rest = all.filter((t) => t.status !== "awaiting_approval");
     body.append(...(rest.length ? rest.map((t) => taskCard(t, true)) : [el("div", { class: "empty", text: "No tasks yet." })]));
+  } else if (state.taskTab === "schedules") {
+    const promptIn = el("input", { type: "text", placeholder: "Reminder or command (e.g. Stretch legs)" });
+    const minsIn = el("input", { type: "number", min: "1", placeholder: "In minutes (e.g. 15)" });
+    const dailyIn = el("input", { type: "text", placeholder: "Or daily HH:MM (e.g. 08:30)" });
+    const kindSel = el("select", {},
+      el("option", { value: "reminder", text: "Reminder" }),
+      el("option", { value: "command", text: "Run command" }));
+    body.append(el("form", { class: "card", onsubmit: async (e) => {
+      e.preventDefault();
+      const payload = { prompt: promptIn.value.trim(), kind: kindSel.value };
+      if (dailyIn.value.trim()) payload.daily_time = dailyIn.value.trim();
+      else if (minsIn.value) payload.delay_minutes = Number(minsIn.value);
+      try {
+        await api("/api/schedules", { method: "POST", body: payload });
+        toast("Schedule created.");
+        renderPage();
+      } catch (ex) { toast(ex.message, true); }
+    } },
+      el("div", { class: "title", text: "New schedule" }),
+      promptIn,
+      el("div", { class: "btn-row" }, minsIn, dailyIn),
+      el("div", { class: "btn-row" }, kindSel, el("button", { class: "btn primary", type: "submit" }, "Add"))));
+    const items = await api("/api/schedules");
+    body.append(...(items.length ? items.map((s) => el("div", { class: "card row" },
+      el("div", { class: "grow" },
+        el("div", { class: "title", text: s.prompt }),
+        el("div", { class: "muted small", text: `${s.kind} · next ${s.run_at_iso}${s.daily_time ? ` (daily ${s.daily_time})` : ""}` })),
+      el("button", { class: "btn ghost", onclick: async () => { await api(`/api/schedules/${s.id}`, { method: "DELETE" }); renderPage(); } }, "Delete")))
+      : [el("div", { class: "empty", text: "No active reminders or schedules." })]));
   } else if (state.taskTab === "files") {
+    const folderSel = el("select", {}, ...["Downloads", "Desktop", "Documents", "Pictures"].map((f) => el("option", { value: f, text: f })));
+    const fileInput = el("input", { type: "file" });
+    body.append(el("div", { class: "card" },
+      el("div", { class: "title", text: "Send a file to your laptop" }),
+      el("div", { class: "btn-row" }, fileInput, folderSel,
+        el("button", { class: "btn primary", type: "button", onclick: async () => {
+          const f = fileInput.files?.[0];
+          if (!f) { toast("Choose a file first.", true); return; }
+          try {
+            const resp = await fetch(`/api/files/upload?filename=${encodeURIComponent(f.name)}&folder=${encodeURIComponent(folderSel.value)}`, {
+              method: "POST",
+              headers: { Authorization: `Bearer ${state.token}`, "Content-Type": f.type || "application/octet-stream" },
+              body: f,
+            });
+            const out = await resp.json();
+            if (!resp.ok) throw new Error(out.detail || resp.statusText);
+            toast(out.device_saved ? `Saved ${f.name} to ${folderSel.value}.` : (out.device_error || "Uploaded to hub."));
+            renderPage();
+          } catch (ex) { toast(ex.message, true); }
+        } }, "Upload"))));
     const files = await api("/api/files");
     body.append(...(files.length ? files.map((f) => el("div", { class: "card row" },
       el("div", { class: "grow" }, el("div", { class: "title ellipsis", text: f.name }), el("div", { class: "muted small", text: `${Math.ceil(f.size / 1024)} KB · ${timeAgo(f.created_at)}` })),
@@ -674,6 +795,46 @@ function memoryCard(m) {
 }
 
 // ---------------------------------------------------------------- settings
+function b64UrlToUint8(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+function pushCard() {
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const enable = async () => {
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") { toast("Notification permission was not granted.", true); return; }
+      const { public_key } = await api("/api/push/vapid-key");
+      const reg = await navigator.serviceWorker.ready;
+      const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64UrlToUint8(public_key),
+      });
+      const j = sub.toJSON();
+      await api("/api/push/subscribe", { method: "POST", body: { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth } });
+      toast("Push notifications enabled.");
+    } catch (ex) { toast(ex.message, true); }
+  };
+  const test = async () => {
+    try {
+      const r = await api("/api/push/test", { method: "POST" });
+      if (r.sent) toast("Test notification sent.");
+      else if (r.subscriptions) toast("Device is subscribed, but delivery failed (check hub.log).", true);
+      else toast("No subscribed devices yet.");
+    } catch (ex) { toast(ex.message, true); }
+  };
+  return el("div", { class: "card" },
+    el("p", { class: "muted small", text: supported
+      ? "Get alerts on your phone for reminders and approval requests even when the app is closed. On iPhone, add this app to your Home Screen first (iOS 16.4+)."
+      : "Push notifications aren't supported in this browser tab. On iPhone, tap Share → Add to Home Screen, then open the app from there." }),
+    supported ? el("div", { class: "btn-row" },
+      el("button", { class: "btn primary", type: "button", onclick: enable }, "Enable notifications"),
+      el("button", { class: "btn ghost", type: "button", onclick: test }, "Send test")) : null);
+}
+
 function spotifyCard(s) {
   const sp = s.spotify || {};
   const redirect = `${location.origin}/api/spotify/callback`;
@@ -729,6 +890,7 @@ function renderSettings(main) {
         speak_replies: speakBox.checked, voice_engine: engine.value,
         trusted_tools: trustBoxes.map((l) => $("input", l)).filter((c) => c.checked).map((c) => c.value) } });
       toast("Saved.");
+      applyTheme(state.settings.assistant_name);
       renderTopbar();
     } catch (ex) { toast(ex.message, true); }
   } },
@@ -742,6 +904,8 @@ function renderSettings(main) {
     el("label", { class: "switch" }, speakBox, el("span", { text: "Read replies aloud" }))),
   el("h3", { text: "Spotify" }),
   spotifyCard(s),
+  el("h3", { text: "Push notifications" }),
+  pushCard(),
   el("h3", { text: "Trusted actions" }),
   el("div", { class: "card" },
     el("p", { class: "muted small", text: "These normally ask first. Tick one to let it run without asking. Deleting and overwriting files always ask." }),
@@ -749,6 +913,28 @@ function renderSettings(main) {
   el("div", { class: "btn-row" }, el("button", { class: "btn primary", type: "submit" }, "Save settings")));
   main.replaceChildren(el("div", { class: "page" }, el("div", { class: "narrow" },
     el("h2", { text: "Settings" }), form,
+    el("h3", { text: "Backup & Data" }),
+    el("div", { class: "card" },
+      el("p", { class: "muted small", text: "Download a full backup of your conversations, memories, schedules and settings." }),
+      el("div", { class: "btn-row" },
+        el("button", { class: "btn", type: "button", onclick: async () => {
+          try {
+            const resp = await fetch("/api/backup", { headers: { Authorization: `Bearer ${state.token}` } });
+            if (!resp.ok) throw new Error("Backup failed");
+            const blob = await resp.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "tinsel-connect-backup.db";
+            a.click();
+            toast("Backup downloaded.");
+          } catch (ex) { toast(ex.message, true); }
+        } }, "Download backup"),
+        el("button", { class: "btn ghost", type: "button", onclick: async () => {
+          try {
+            const r = await api("/api/memories/reindex", { method: "POST" });
+            toast(r.available ? `Indexed ${r.indexed} memories for semantic search.` : "Pull 'nomic-embed-text' in Ollama to enable semantic search.");
+          } catch (ex) { toast(ex.message, true); }
+        } }, "Index memories"))),
     el("h3", { text: "This device" }),
     el("div", { class: "card" },
       el("p", { class: "muted small", text: `Paired as ${state.me?.device?.name || "this device"}.` }),
@@ -770,6 +956,7 @@ async function boot() {
     return;
   }
   state.settings = state.me.settings;
+  applyTheme(state.settings.assistant_name);
   await Promise.allSettled([loadConversations(), loadDevices(), loadTasks()]);
   if (state.convId) await openConversation(state.convId, false);
   if (!state.convId && state.conversations[0]) await openConversation(state.conversations[0].id, false);

@@ -23,7 +23,8 @@ log = logging.getLogger(__name__)
 
 FINAL = {"succeeded", "failed", "cancelled", "timed_out", "rejected"}
 _RETRYABLE = {"find_files", "list_folder", "read_file", "screenshot", "system_info",
-              "open_project", "open_app", "send_file", "open_url"}
+              "open_project", "open_app", "send_file", "open_url",
+              "list_open_windows", "get_clipboard"}
 
 
 def describe(tool: str, params: dict) -> str:
@@ -34,8 +35,24 @@ def describe(tool: str, params: dict) -> str:
             return f"Open the {p.get('project')} project in {app}"
         case "open_app":
             return f"Open {p.get('app')}" + (f" with {p['path']}" if p.get("path") else "")
+        case "install_app":
+            return f"Download and install {p.get('app')}"
+        case "uninstall_app":
+            return f"Uninstall {p.get('app')}"
+        case "update_apps":
+            return f"Update {p['app']}" if p.get("app") else "Update installed apps"
+        case "play_video":
+            return (f"Find videos matching '{p['query']}'" if p.get("list_only") and p.get("query")
+                    else "List playable videos" if p.get("list_only")
+                    else f"Play video '{p['query']}'" if p.get("query")
+                    else "Play latest video on laptop")
+        case "play_youtube":
+            return f"Play '{p.get('query')}' on YouTube"
+        case "summarise_document":
+            return f"Summarise {p.get('path')}"
         case "close_app":
-            return f"Close {p.get('app')}"
+            prefix = "Force close" if p.get("force") else "Close"
+            return f"{prefix} {p.get('app')}"
         case "open_url":
             return f"Open {p.get('url')} in the browser"
         case "find_files":
@@ -54,6 +71,8 @@ def describe(tool: str, params: dict) -> str:
         case "organise_folder":
             return ("Organise" if p.get("apply") else "Plan how to organise") + \
                 f" {p.get('folder')}"
+        case "undo_organise":
+            return "Undo the last folder organisation"
         case "run_command":
             return f"Run '{p.get('name')}'" + (f" in {p['project']}" if p.get("project") else "")
         case "run_shell":
@@ -64,7 +83,11 @@ def describe(tool: str, params: dict) -> str:
         case "open_spotify":
             return "Open Spotify" + (f" on '{p['query']}'" if p.get("query") else "")
         case "spotify_play":
-            return f"Play {p.get('query')} on Spotify"
+            verb = "Queue" if p.get("queue") else "Play"
+            return f"{verb} {p.get('query')} on Spotify"
+        case "spotify_queue":
+            return (f"Check/skip '{p['query']}' in Spotify queue" if p.get("query")
+                    else "Show Spotify queue")
         case "screenshot":
             return "Take a screenshot"
         case "system_info":
@@ -73,8 +96,47 @@ def describe(tool: str, params: dict) -> str:
             return f"Send {p.get('path')} to your devices"
         case "lock_screen":
             return "Lock the screen"
+        case "sleep_device":
+            return "Put the laptop to sleep"
+        case "shutdown_device":
+            return "Shut down the laptop"
+        case "keep_awake":
+            return ("Keep the laptop awake" if p.get("enabled", True)
+                    else "Restore normal laptop sleep")
+        case "list_open_windows":
+            return "List open windows"
+        case "window_control":
+            return f"{str(p.get('action', 'focus')).capitalize()} {p.get('app')}"
+        case "get_clipboard":
+            return "Read the laptop clipboard"
+        case "set_clipboard":
+            return "Copy text to the laptop clipboard"
+        case "set_volume":
+            return f"Set volume to {p.get('level')}%"
+        case "set_brightness":
+            return f"Set screen brightness to {p.get('level')}%"
+        case "receive_file":
+            return f"Save {p.get('filename')} to {p.get('folder') or 'Downloads'}"
+        case "notify":
+            return f"Send notification: {p.get('message')}"
+        case "system_toggle":
+            state = "on" if p.get("enabled") else "off"
+            return f"Turn {p.get('setting')} {state}"
+        case "set_audio_output":
+            return (f"Switch audio output to {p['device_name']}"
+                    if p.get("device_name") else "List audio output devices")
+        case "wake_device":
+            return f"Wake {p.get('device') or p.get('mac') or 'device'} via Wake-on-LAN"
+        case "create_schedule":
+            return f"Schedule: {p.get('prompt')}"
+        case "list_schedules":
+            return "List schedules and reminders"
+        case "delete_schedule":
+            return f"Delete schedule {p.get('schedule_id')}"
         case "web_search":
             return f"Search the web for '{p.get('query')}'"
+        case "image_search":
+            return f"Find images of '{p.get('query')}'"
         case "web_fetch":
             return f"Read {p.get('url')}"
         case "remember":
@@ -106,8 +168,9 @@ class TaskService:
                device_id: str | None = None, timeout_s: float | None = None) -> dict:
         tid = new_id("task")
         t = now()
-        timeout_s = timeout_s or {"run_command": 600.0, "run_shell": 1800.0}.get(
-            tool, self.default_timeout_s)
+        timeout_s = timeout_s or {"run_command": 600.0, "install_app": 600.0,
+                                  "uninstall_app": 600.0, "update_apps": 900.0,
+                                  "run_shell": 1800.0}.get(tool, self.default_timeout_s)
         self.db.execute(
             "INSERT INTO tasks(id, conversation_id, tool_call_id, device_id, tool, params_json, "
             "risk, summary, status, timeout_s, created_at, updated_at) "
@@ -186,8 +249,11 @@ class TaskService:
         if tool.where == "hub":
             self._set(tid, status="running", started_at=now(), attempts=task["attempts"] + 1)
             try:
-                result = await asyncio.wait_for(self.hub_tools.run(tool.name, params),
-                                                task["timeout_s"])
+                result = await asyncio.wait_for(
+                    self.hub_tools.run(tool.name, params,
+                                       conversation_id=task.get("conversation_id")),
+                    task["timeout_s"],
+                )
             except TimeoutError:
                 return self.finish(tid, {"ok": False, "error": "Timed out."}, "timed_out")
             except Exception as exc:  # report honestly, never crash the turn

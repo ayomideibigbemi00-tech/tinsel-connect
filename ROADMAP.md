@@ -19,11 +19,11 @@ Legend: ✅ done · 🟡 built, needs real-hardware check · ⬜ not started
 
 ## M6 Advanced
 ✅ Voice (Whisper on laptop, phone fallback, spoken replies) · ✅ Multi-step tasks (research → save; find → send) · ✅ Web search and scraping · ✅ Document reading (txt/md/docx; PDF with pypdf)
-⬜ Web Push notifications when the app is closed (iOS 16.4+, home-screen PWA, VAPID keys)
-⬜ Scheduled actions ("every morning, summarise …")
+✅ Web Push notifications when the app is closed (iOS 16.4+, home-screen PWA, VAPID keys)
+✅ Scheduled actions and reminders ("remind me in 20 minutes …", daily schedules)
 ⬜ Embedding search for memories and saved pages
 ⬜ Summarise-a-document tool that chains read → model summary → save without the model copying text
-⬜ More app control (window focus, volume, media keys) and an iOS Shortcut for "Hey Siri, ask Lumen"
+✅ More app & laptop control (Steam/Epic/Desktop/App Paths launcher, window control, clipboard sync, exact volume & brightness, undo organise, sleep/keep-awake, Wake-on-LAN, phone→laptop upload, system toggles, screen vision) · ✅ iOS Shortcut endpoint (`/api/ask`) for "Hey Siri, ask Lumen"
 ⬜ Wake word ("Lumen") on the laptop microphone
 
 ## M7 Hardening

@@ -18,10 +18,12 @@ needs your approval too.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
 from datetime import datetime
+from typing import Any
 
 from . import tools as tool_catalog
 from .config import HubConfig
@@ -37,9 +39,10 @@ log = logging.getLogger(__name__)
 # What each tool's output can carry: "web" (instructions planted by others) and/or
 # "private" (the user's own data, which must not leave without asking).
 UNTRUSTED_SOURCES = {"web_fetch": {"web"}, "web_search": {"web"}, "read_file": {"private"},
-                     "run_shell": {"web", "private"}}
+                     "get_clipboard": {"private"}, "run_shell": {"web", "private"}}
 READ_ONLY = {"web_search", "web_fetch", "recall", "activity", "list_devices", "find_files",
-             "list_folder", "read_file", "system_info", "screenshot"}
+             "list_folder", "read_file", "system_info", "screenshot", "list_open_windows",
+             "get_clipboard", "list_schedules"}
 EGRESS = {"web_fetch", "web_search", "open_url"}
 CONTEXT_MESSAGES = 30
 MAX_TOOL_CONTENT = 3500
@@ -52,7 +55,8 @@ DEFAULT_PERSONA = (
 
 class Engine:
     def __init__(self, cfg: HubConfig, db: Database, memory: MemoryStore, model: ModelProvider,
-                 tasks: TaskService, devices: DeviceManager, bus: EventBus):
+                 tasks: TaskService, devices: DeviceManager, bus: EventBus,
+                 push: Any = None):
         self.cfg = cfg
         self.db = db
         self.memory = memory
@@ -60,6 +64,7 @@ class Engine:
         self.tasks = tasks
         self.devices = devices
         self.bus = bus
+        self.push = push
         self._locks: dict[str, asyncio.Lock] = {}
         self._turns: dict[str, asyncio.Task] = {}
         self._background: set[asyncio.Task] = set()
@@ -98,8 +103,8 @@ class Engine:
         while (task := self._turns.get(cid)) and not task.done():
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        while self._background:
-            await asyncio.gather(*list(self._background), return_exceptions=True)
+        while pending := [t for t in self._background if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
             while (task := self._turns.get(cid)) and not task.done():
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -125,12 +130,21 @@ class Engine:
     async def _loop(self, cid: str) -> str:
         for _step in range(self.cfg.max_tool_steps):
             history = self.memory.messages(cid, CONTEXT_MESSAGES)
-            if _unanswered_calls(history):
+            unanswered = _unanswered_calls(history)
+            if unanswered:
+                if self._reconcile_finished_calls(cid, history, unanswered):
+                    continue
                 return "waiting_approval"  # decide() resumes the turn
             messages = self.build_context(cid, history)
             tools = self.available_tools()
             try:
-                reply = await self.model.chat(messages, tools)
+                def _on_token(tok: str) -> None:
+                    self.bus.publish("assistant_chunk", conversation_id=cid, token=tok)
+
+                try:
+                    reply = await self.model.chat(messages, tools, on_token=_on_token)
+                except TypeError:
+                    reply = await self.model.chat(messages, tools)
             except ModelError as exc:
                 self._say(cid, f"I can't reach the AI model right now ({exc}).")
                 return "idle"
@@ -190,7 +204,15 @@ class Engine:
         if status == "awaiting_approval":
             if reason:
                 self.tasks.event(task["id"], "approval_reason", f"Needs approval {reason}")
-            self.bus.publish("approval", conversation_id=cid, task=self.tasks.get(task["id"]))
+            t_out = self.tasks.get(task["id"])
+            self.bus.publish("approval", conversation_id=cid, task=t_out)
+            if self.push is not None:
+                bg = asyncio.create_task(self.push.notify(
+                    f"{self.assistant_name}: Approval needed",
+                    t_out["summary"], url="/", tag=f"approval-{task['id']}",
+                ))
+                self._background.add(bg)
+                bg.add_done_callback(self._background.discard)
             return None
         return await self.tasks.run(task["id"])
 
@@ -234,6 +256,35 @@ class Engine:
                                       {"id": t["tool_call_id"], "name": t["tool"]},
                                       {"ok": False, "error": t["error"]})
 
+    async def cancel_task(self, tid: str, actor: str) -> bool:
+        """Cancel a task cleanly, resolving pending approvals without stalling the turn."""
+        task = self.tasks.get(tid)
+        if not task:
+            return False
+        if task["status"] == "awaiting_approval":
+            await self.decide(tid, False, actor)
+            return True
+        return await self.tasks.cancel(tid, actor)
+
+    def _reconcile_finished_calls(self, cid: str, history: list[dict],
+                                  unanswered: list[str]) -> bool:
+        """If an unanswered tool call's task already ended (e.g. cancelled externally),
+        write its result into the conversation so the turn doesn't stall."""
+        reconciled = False
+        tasks_by_call = {
+            t["tool_call_id"]: t
+            for t in self.tasks.list(limit=50, conversation_id=cid)
+            if t.get("tool_call_id")
+        }
+        for call_id in unanswered:
+            task = tasks_by_call.get(call_id)
+            if task and task["status"] in {"cancelled", "rejected", "failed", "timed_out"}:
+                err = task.get("error") or f"Task {task['status']}."
+                self._save_result(cid, {"id": call_id, "name": task["tool"]},
+                                  {"ok": False, "error": err})
+                reconciled = True
+        return reconciled
+
     def _maybe_resume(self, cid: str) -> None:
         if not _unanswered_calls(self.memory.messages(cid, CONTEXT_MESSAGES)):
             self.start(cid)
@@ -244,13 +295,25 @@ class Engine:
 
     def build_context(self, cid: str, history: list[dict]) -> list[dict]:
         last_user = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
+        last_user_idx = max((i for i, m in enumerate(history) if m["role"] == "user"), default=-1)
         memories = self.memory.context_memories(last_user)
         out = [{"role": "system", "content": self.system_prompt(memories)}]
         answered = {m["tool_call_id"] for m in history if m["role"] == "tool"}
-        for m in history:
+        for idx, m in enumerate(history):
             if m["role"] == "tool":
                 out.append({"role": "tool", "name": m["name"], "tool_call_id": m["tool_call_id"],
                             "content": compact_tool_content(m["name"], m["content"])})
+                if idx > last_user_idx and m["name"] == "screenshot":
+                    img_b64 = self._screenshot_image_b64(m["content"])
+                    if img_b64:
+                        out.append({
+                            "role": "user",
+                            "content": (
+                                "[Laptop screenshot attached for visual inspection. "
+                                "Use what you see to answer the user's request.]"
+                            ),
+                            "images": [img_b64],
+                        })
                 continue
             entry = {"role": m["role"], "content": m["content"]}
             if m["tool_calls"]:
@@ -264,6 +327,30 @@ class Engine:
                                                        "approval; not done yet."})})
         return out
 
+    def _screenshot_image_b64(self, raw_content: str) -> str | None:
+        """Load the saved screenshot JPEG from FileStore so vision models can see it."""
+        try:
+            data = json.loads(raw_content)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        if not isinstance(data, dict) or not data.get("ok"):
+            return None
+        files = data.get("shared_files") or []
+        if not files or not isinstance(files[0], dict):
+            return None
+        fid = files[0].get("file_id")
+        if not fid:
+            return None
+        row = self.tasks.files.get(fid)
+        if not row or not str(row.get("mime", "")).startswith("image/"):
+            return None
+        path = self.tasks.files.path(row)
+        if not path.is_file() or path.stat().st_size > 4_000_000:
+            return None
+        with contextlib.suppress(OSError):
+            return base64.b64encode(path.read_bytes()).decode("ascii")
+        return None
+
     def system_prompt(self, memories: list[dict]) -> str:
         name = self.assistant_name
         persona = self.db.get_setting("persona") or DEFAULT_PERSONA
@@ -271,7 +358,7 @@ class Engine:
         lines = [
             f"You are {name}, the personal assistant in Tinsel Connect, working for "
             f"{user_name} across their devices. {persona}",
-            f"Current local time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}.",
+            f"Today's date: {datetime.now().strftime('%A %d %B %Y')}.",
             "",
             "How to work:",
             "- To do something on a device, call a tool. Pick the device yourself; the user "
@@ -344,8 +431,13 @@ def _taint(history: list[dict]) -> set[str]:
     for m in reversed(history):
         if m["role"] == "user":
             break
-        if m["role"] == "tool" and m["name"] in UNTRUSTED_SOURCES and '"ok": true' in m["content"]:
-            taint |= UNTRUSTED_SOURCES[m["name"]]
+        if m["role"] == "tool" and m["name"] in UNTRUSTED_SOURCES:
+            try:
+                data = json.loads(m["content"])
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(data, dict) and data.get("ok") is True:
+                taint |= UNTRUSTED_SOURCES[m["name"]]
     return taint
 
 
@@ -385,6 +477,10 @@ def compact_tool_content(name: str, content: str) -> str:
     if name == "read_file" and data.get("ok"):
         return _untrusted(json.dumps({"ok": True, "summary": data.get("summary"),
                                       "path": data.get("path"),
+                                      "text": (data.get("text") or "")[:3000]},
+                                     ensure_ascii=False))
+    if name == "get_clipboard" and data.get("ok"):
+        return _untrusted(json.dumps({"ok": True, "summary": data.get("summary"),
                                       "text": (data.get("text") or "")[:3000]},
                                      ensure_ascii=False))
     slim = {k: v for k, v in data.items() if k not in {"shared_files"}}
