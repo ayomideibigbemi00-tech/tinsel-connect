@@ -17,7 +17,7 @@ class FakeWhisper:
     fail_load_on: set[str] = set()
     fail_run_on: set[str] = set()
 
-    def __init__(self, name, device, compute_type):
+    def __init__(self, name, device, compute_type, **kwargs):
         FakeWhisper.created.append(device)
         if device in FakeWhisper.fail_load_on:
             raise RuntimeError("Library cublas64_12.dll is not found")

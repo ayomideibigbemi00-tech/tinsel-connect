@@ -1,0 +1,349 @@
+[
+  {
+    "model": "qwen3:4b",
+    "accuracy": "11/12",
+    "accuracy_pct": 92,
+    "median_s": 73.8,
+    "p90_s": 133.34,
+    "tokens_per_s": 7.4,
+    "cold_load_s": 7.1,
+    "disk_gb": 2.5,
+    "loaded_gb": 3.53,
+    "in_vram_gb": 2.34,
+    "peak_vram_mb_seen": 2321,
+    "cases": [
+      {
+        "prompt": "Open VS Code on my laptop and open the Tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 179.74
+      },
+      {
+        "prompt": "Take a screenshot of my laptop and show it to me.",
+        "ok": false,
+        "note": "Ollama unreachable at http://127.0.0.1:11434: "
+      },
+      {
+        "prompt": "Organise my Downloads folder into categories.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 73.8
+      },
+      {
+        "prompt": "Run the tests in the tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 33.92
+      },
+      {
+        "prompt": "Find the PDF I downloaded yesterday.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 74.28
+      },
+      {
+        "prompt": "What was I working on yesterday?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 29.96
+      },
+      {
+        "prompt": "Search the web for the best free note-taking apps.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 98.35
+      },
+      {
+        "prompt": "Read https://example.com and tell me what it says.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 133.34
+      },
+      {
+        "prompt": "Remember that my favourite editor is VS Code.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 295.33
+      },
+      {
+        "prompt": "How much battery does my laptop have?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 54.14
+      },
+      {
+        "prompt": "Open notepad.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 50.79
+      },
+      {
+        "prompt": "Hi! How are you today?",
+        "ok": true,
+        "note": "answered in text",
+        "seconds": 40.54
+      }
+    ]
+  },
+  {
+    "model": "gemma4:e4b",
+    "accuracy": "12/12",
+    "accuracy_pct": 100,
+    "median_s": 1.87,
+    "p90_s": 2.27,
+    "tokens_per_s": 15.5,
+    "cold_load_s": 46.3,
+    "disk_gb": 6.58,
+    "loaded_gb": 0.37,
+    "in_vram_gb": 0.37,
+    "peak_vram_mb_seen": 2627,
+    "cases": [
+      {
+        "prompt": "Open VS Code on my laptop and open the Tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 23.89
+      },
+      {
+        "prompt": "Take a screenshot of my laptop and show it to me.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.24
+      },
+      {
+        "prompt": "Organise my Downloads folder into categories.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.55
+      },
+      {
+        "prompt": "Run the tests in the tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.87
+      },
+      {
+        "prompt": "Find the PDF I downloaded yesterday.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 2.2
+      },
+      {
+        "prompt": "What was I working on yesterday?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.93
+      },
+      {
+        "prompt": "Search the web for the best free note-taking apps.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.62
+      },
+      {
+        "prompt": "Read https://example.com and tell me what it says.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.83
+      },
+      {
+        "prompt": "Remember that my favourite editor is VS Code.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 2.38
+      },
+      {
+        "prompt": "How much battery does my laptop have?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.58
+      },
+      {
+        "prompt": "Open notepad.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.58
+      },
+      {
+        "prompt": "Hi! How are you today?",
+        "ok": true,
+        "note": "answered in text",
+        "seconds": 2.27
+      }
+    ]
+  },
+  {
+    "model": "llama3.2:3b",
+    "accuracy": "8/12",
+    "accuracy_pct": 67,
+    "median_s": 1.28,
+    "p90_s": 1.62,
+    "tokens_per_s": 18.6,
+    "cold_load_s": 7.1,
+    "disk_gb": 2.02,
+    "loaded_gb": 2.94,
+    "in_vram_gb": 2.35,
+    "peak_vram_mb_seen": 2309,
+    "cases": [
+      {
+        "prompt": "Open VS Code on my laptop and open the Tinsel project.",
+        "ok": false,
+        "note": "called open_app instead of open_project",
+        "seconds": 8.14
+      },
+      {
+        "prompt": "Take a screenshot of my laptop and show it to me.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.27
+      },
+      {
+        "prompt": "Organise my Downloads folder into categories.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.18
+      },
+      {
+        "prompt": "Run the tests in the tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.24
+      },
+      {
+        "prompt": "Find the PDF I downloaded yesterday.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 2.2
+      },
+      {
+        "prompt": "What was I working on yesterday?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.05
+      },
+      {
+        "prompt": "Search the web for the best free note-taking apps.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.62
+      },
+      {
+        "prompt": "Read https://example.com and tell me what it says.",
+        "ok": false,
+        "note": "called open_url instead of web_fetch",
+        "seconds": 1.38
+      },
+      {
+        "prompt": "Remember that my favourite editor is VS Code.",
+        "ok": false,
+        "note": "called open_app instead of remember",
+        "seconds": 1.28
+      },
+      {
+        "prompt": "How much battery does my laptop have?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.48
+      },
+      {
+        "prompt": "Open notepad.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 1.12
+      },
+      {
+        "prompt": "Hi! How are you today?",
+        "ok": false,
+        "note": "called a tool for small talk",
+        "seconds": 0.95
+      }
+    ]
+  },
+  {
+    "model": "qwen3:1.7b",
+    "accuracy": "9/12",
+    "accuracy_pct": 75,
+    "median_s": 0.45,
+    "p90_s": 0.48,
+    "tokens_per_s": 101.5,
+    "cold_load_s": 12.3,
+    "disk_gb": 1.36,
+    "loaded_gb": 1.71,
+    "in_vram_gb": 1.71,
+    "peak_vram_mb_seen": 2201,
+    "cases": [
+      {
+        "prompt": "Open VS Code on my laptop and open the Tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 27.45
+      },
+      {
+        "prompt": "Take a screenshot of my laptop and show it to me.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.45
+      },
+      {
+        "prompt": "Organise my Downloads folder into categories.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.48
+      },
+      {
+        "prompt": "Run the tests in the tinsel project.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.48
+      },
+      {
+        "prompt": "Find the PDF I downloaded yesterday.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.61
+      },
+      {
+        "prompt": "What was I working on yesterday?",
+        "ok": false,
+        "note": "no tool call (said: '{\"name\": \"activity\", \"arguments\": {\"day\": \"yesterday\"}}')",
+        "seconds": 0.38
+      },
+      {
+        "prompt": "Search the web for the best free note-taking apps.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.43
+      },
+      {
+        "prompt": "Read https://example.com and tell me what it says.",
+        "ok": false,
+        "note": "called open_url instead of web_fetch",
+        "seconds": 0.43
+      },
+      {
+        "prompt": "Remember that my favourite editor is VS Code.",
+        "ok": false,
+        "note": "no tool call (said: '{\"name\": \"remember\", \"arguments\": {\"content\": \"My favourite ')",
+        "seconds": 0.46
+      },
+      {
+        "prompt": "How much battery does my laptop have?",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.43
+      },
+      {
+        "prompt": "Open notepad.",
+        "ok": true,
+        "note": "ok",
+        "seconds": 0.41
+      },
+      {
+        "prompt": "Hi! How are you today?",
+        "ok": true,
+        "note": "answered in text",
+        "seconds": 0.37
+      }
+    ]
+  }
+]
