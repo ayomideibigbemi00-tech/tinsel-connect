@@ -45,6 +45,18 @@ def _mac_launch_agent_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{MAC_LAUNCH_AGENT_LABEL}.plist"
 
 
+def _pick_free_port(preferred: int) -> int:
+    """Return preferred port if available on 127.0.0.1, else pick the next free port."""
+    for candidate in (preferred, *range(preferred + 1, preferred + 20), 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", candidate))
+                return s.getsockname()[1]
+            except OSError:
+                continue
+    return preferred
+
+
 def _auto_pair_local_agent(hub: Hub) -> str:
     """Ensure the local computer has a valid agent token without manual pairing."""
     token = hub.db.get_setting("_beta_local_agent_token")
@@ -251,7 +263,9 @@ def main(argv: list[str] | None = None) -> None:
     except Exception as exc:  # noqa: BLE001
         log.debug("certifi not available: %s", exc)
     cfg = load_config()
-    cfg.port = args.port
+    cfg.port = _pick_free_port(args.port)
+    if cfg.port != args.port:
+        log.info("Port %d is already in use; using port %d instead.", args.port, cfg.port)
     hub = Hub(cfg)
     app = create_app(cfg, hub=hub)
     agent_token = _auto_pair_local_agent(hub)
