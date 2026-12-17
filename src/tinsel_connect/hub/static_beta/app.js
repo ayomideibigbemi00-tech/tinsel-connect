@@ -424,7 +424,7 @@ function renderDeck() {
       sendText(`Set volume to ${state.volume}%`);
     },
   });
-  deck.replaceChildren(el("div", { class: "deck-inner" },
+  deck.replaceChildren(...[el("div", { class: "deck-inner" },
     el("div", { class: "ctrl-group" },
       el("button", { type: "button", class: "ctrl-btn", title: "Previous track", onclick: () => sendText("Previous song") }, icon("prev")),
       el("button", {
@@ -481,7 +481,7 @@ function renderDeck() {
         type: "button", class: "danger-item",
         onclick: () => { state.powerMenuOpen = false; renderDeck(); sendText("Shut down my laptop"); },
       }, icon("power"), el("span", { text: "Shut down" }))) : null,
-    state.queueOpen ? renderQueuePanel() : null);
+    state.queueOpen ? renderQueuePanel() : null].filter(Boolean));
 }
 
 async function loadQueue() {

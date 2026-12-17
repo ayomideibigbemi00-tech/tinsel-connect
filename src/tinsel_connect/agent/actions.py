@@ -1111,9 +1111,11 @@ class Actions:
                 for pat in ("*.lnk", "*.url"):
                     names += [lnk.stem for lnk in base.rglob(pat)]
         close = difflib.get_close_matches(app, list(dict.fromkeys(names)), n=3, cutoff=0.6)
+        pkg_hint = ("from the App Store or Homebrew" if sys.platform == "darwin"
+                    else "for example with winget")
         hint = f" Did you mean {', '.join(close)}?" if close else (
-            " It may only exist as a website or phone app. Install it (for example with "
-            "winget) or open its website instead.")
+            f" It may only exist as a website or phone app. Install it ({pkg_hint}) "
+            "or open its website instead.")
         return f"I couldn't find an app called '{app}' installed on this laptop.{hint}"
 
     def _start_apps(self) -> list[dict]:

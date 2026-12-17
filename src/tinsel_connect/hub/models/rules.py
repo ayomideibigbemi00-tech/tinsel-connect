@@ -382,6 +382,8 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
                  r"(?: on my (?:laptop|computer|pc))?$", t)
     if m:
         name = m.group(1).strip()
+        if re.fullmatch(r"(?:a\s+)?new\s+(?:browser\s+)?(?:window|tab)", name):
+            return [_call("open_app", app="browser")]
         folder = _FOLDERS.get(name.replace("my ", "").replace(" folder", "").strip())
         if folder:
             return [_call("open_app", app="explorer", path=folder)]
