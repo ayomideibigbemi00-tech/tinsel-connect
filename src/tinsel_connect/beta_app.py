@@ -226,6 +226,13 @@ def _create_tray(port: int, on_quit):
 
 
 def main(argv: list[str] | None = None) -> None:
+    # PyInstaller --windowed apps launched from Explorer/Finder have sys.stdout/stderr = None,
+    # which crashes uvicorn's DefaultFormatter (sys.stdout.isatty()).
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
     parser = argparse.ArgumentParser(description="Tinsel Connect Phase 1 Beta desktop app")
     parser.add_argument("--relay", default=os.environ.get("TINSEL_RELAY_URL", ""),
                         help="Cloudflare Relay URL, e.g. https://tinsel-connect-relay.workers.dev")
@@ -261,7 +268,9 @@ def main(argv: list[str] | None = None) -> None:
     agent = AgentClient(agent_cfg, agent_token)
 
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=cfg.port, log_level="warning")
+        uvicorn.Config(
+            app, host="127.0.0.1", port=cfg.port, log_level="warning", log_config=None,
+        )
     )
 
     async def runner() -> None:
