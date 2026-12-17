@@ -12,6 +12,8 @@ on:
       - main
     paths:
       - "src/tinsel_connect/beta_app.py"
+      - "src/tinsel_connect/agent/**"
+      - "src/tinsel_connect/hub/**"
       - "scripts/macos/**"
       - ".github/workflows/build-macos-dmg.yml"
   release:
