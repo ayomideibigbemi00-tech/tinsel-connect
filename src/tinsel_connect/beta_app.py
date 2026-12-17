@@ -37,8 +37,8 @@ from .hub.relay_client import RelayClient
 log = logging.getLogger("tinsel.beta")
 
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_REG_NAME = "TinselConnectBeta"
-MAC_LAUNCH_AGENT_LABEL = "com.tinselconnect.beta"
+RUN_REG_NAME = "TinselConnect"
+MAC_LAUNCH_AGENT_LABEL = "com.tinselconnect.app"
 
 
 def _mac_launch_agent_path() -> Path:
@@ -233,7 +233,7 @@ def main(argv: list[str] | None = None) -> None:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
-    parser = argparse.ArgumentParser(description="Tinsel Connect Phase 1 Beta desktop app")
+    parser = argparse.ArgumentParser(description="Tinsel Connect desktop app")
     parser.add_argument("--relay", default=os.environ.get("TINSEL_RELAY_URL", ""),
                         help="Cloudflare Relay URL, e.g. https://tinsel-connect-relay.workers.dev")
     parser.add_argument("--port", type=int, default=8765)

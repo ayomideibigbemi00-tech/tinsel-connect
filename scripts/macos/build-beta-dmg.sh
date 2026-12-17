@@ -10,8 +10,8 @@ cd "$REPO_ROOT"
 
 PYTHON="${PYTHON:-python3}"
 ARCH="$(uname -m)"
-APP_NAME="TinselConnectBeta"
-DMG_NAME="TinselConnectBeta-macOS-${ARCH}.dmg"
+APP_NAME="TinselConnect"
+DMG_NAME="TinselConnect-macOS-${ARCH}.dmg"
 
 echo "==> Building ${APP_NAME}.app and ${DMG_NAME} (arch=${ARCH})"
 
@@ -60,7 +60,7 @@ PYEOF
     --windowed \
     --name "$APP_NAME" \
     --icon "$ICNS_PATH" \
-    --osx-bundle-identifier "com.tinselconnect.beta" \
+    --osx-bundle-identifier "com.tinselconnect.app" \
     --exclude-module pytest \
     --exclude-module _pytest \
     --exclude-module ruff \
@@ -108,4 +108,4 @@ hdiutil create \
 
 echo ""
 echo "Built: $DMG_OUT ($(du -h "$DMG_OUT" | cut -f1))"
-echo "Open the .dmg, drag TinselConnectBeta to Applications, and launch — it lives in your macOS Menu Bar!"
+echo "Open the .dmg, drag TinselConnect to Applications, and launch — it lives in your macOS Menu Bar!"

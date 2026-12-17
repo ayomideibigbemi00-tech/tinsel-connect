@@ -1,3 +1,3 @@
 """Tinsel Connect: a local-first personal assistant that links your devices."""
 
-__version__ = "0.3.2"
+__version__ = "0.4.0"

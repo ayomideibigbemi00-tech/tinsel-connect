@@ -1,4 +1,4 @@
-﻿# Build a slim, standalone 1-click Windows executable (TinselConnectBeta.exe) for friends.
+﻿# Build a slim, standalone 1-click Windows executable (TinselConnect.exe).
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\windows\build-beta-exe.ps1 -RelayUrl "https://tinsel-connect-relay.tinsel-connect-relay.workers.dev"
 param(
@@ -37,7 +37,7 @@ main()
     --noconfirm `
     --onefile `
     --windowed `
-    --name TinselConnectBeta `
+    --name TinselConnect `
     --icon $IconPath `
     --exclude-module pytest `
     --exclude-module _pytest `
@@ -55,8 +55,8 @@ main()
     --add-data "src\tinsel_connect\hub\static_beta;tinsel_connect\hub\static_beta" `
     $Entry
 
-$Exe = Get-Item "$RepoRoot\dist\TinselConnectBeta.exe"
+$Exe = Get-Item "$RepoRoot\dist\TinselConnect.exe"
 $SizeMB = [math]::Round($Exe.Length / 1MB, 1)
 Write-Host ""
 Write-Host "Built: $($Exe.FullName) ($SizeMB MB)"
-Write-Host "Send TinselConnectBeta.exe to friends — double-click to launch and scan the QR code!"
+Write-Host "Double-click TinselConnect.exe to launch into the System Tray and scan the QR code!"

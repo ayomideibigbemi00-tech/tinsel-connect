@@ -216,7 +216,7 @@ def test_macos_menubar_icon_and_launch_agent_toggle(tmp_path: Path, monkeypatch)
 
     from tinsel_connect import beta_app
 
-    plist_file = tmp_path / "com.tinselconnect.beta.plist"
+    plist_file = tmp_path / "com.tinselconnect.app.plist"
     monkeypatch.setattr(beta_app.sys, "platform", "darwin")
     monkeypatch.setattr(beta_app, "_mac_launch_agent_path", lambda: plist_file)
 
@@ -225,7 +225,7 @@ def test_macos_menubar_icon_and_launch_agent_toggle(tmp_path: Path, monkeypatch)
     assert beta_app.is_autostart_enabled() is True
 
     parsed = plistlib.loads(plist_file.read_bytes())
-    assert parsed["Label"] == "com.tinselconnect.beta"
+    assert parsed["Label"] == "com.tinselconnect.app"
     assert parsed["RunAtLoad"] is True
     assert "--no-browser" in parsed["ProgramArguments"]
 
