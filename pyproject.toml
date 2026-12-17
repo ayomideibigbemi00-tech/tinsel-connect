@@ -22,8 +22,8 @@ agent = ["psutil>=6", "pillow>=10"]
 voice = ["faster-whisper>=1.1", "av>=11,<19"]
 push = ["pywebpush>=2.0"]
 wake = ["sounddevice>=0.4", "numpy>=1.26"]
-beta = ["pystray>=0.19", "segno>=1.6", "pillow>=10", "psutil>=6"]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "psutil>=6", "pillow>=10"]
+beta = ["pystray>=0.19", "segno>=1.6", "cryptography>=42", "pillow>=10", "psutil>=6"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "psutil>=6", "pillow>=10", "segno>=1.6", "cryptography>=42"]
 
 [project.scripts]
 tinsel-hub = "tinsel_connect.hub.__main__:main"
