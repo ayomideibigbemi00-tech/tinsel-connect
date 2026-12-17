@@ -686,6 +686,23 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
         hub.db.audit(dev["id"], "spotify_disconnected")
         return hub.spotify.status()
 
+    @app.get("/api/media/status")
+    async def media_status(dev: dict = Depends(client)):
+        """Check whether a music app is currently open or playing on the connected computer."""
+        try:
+            agent = hub.devices.pick_agent()
+        except DeviceOffline:
+            return {"active": False, "playing": None, "app": None}
+        if "media_status" not in (agent.capabilities or []):
+            return {"active": False, "playing": None, "app": None}
+        with contextlib.suppress(Exception):
+            res = await hub.devices.run_action(
+                agent.device_id, "media_status", {}, timeout_s=5
+            )
+            if isinstance(res, dict) and res.get("ok") and isinstance(res.get("output"), dict):
+                return res["output"]
+        return {"active": False, "playing": None, "app": None}
+
     @app.get("/api/spotify/queue")
     async def spotify_get_queue(dev: dict = Depends(client)):
         try:

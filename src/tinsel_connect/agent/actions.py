@@ -990,7 +990,8 @@ class Actions:
                     "list_folder", "read_file", "write_file", "move_file", "delete_file",
                     "organise_folder", "undo_organise", "run_command", "screenshot",
                     "system_info", "send_file", "receive_file", "lock_screen",
-                    "media_control", "open_spotify", "list_open_windows", "window_control",
+                    "media_control", "media_status", "open_spotify", "list_open_windows",
+                    "window_control",
                     "get_clipboard", "set_clipboard", "set_volume", "set_brightness",
                     "sleep_device", "shutdown_device", "keep_awake", "notify", "system_toggle",
                     "set_audio_output", "install_app", "uninstall_app", "update_apps",
@@ -1755,6 +1756,35 @@ class Actions:
                 "summary": f"Sent {target.name} ({_human(size)}). It's in Files."}
 
     # ---- music ----------------------------------------------------------------------
+    def media_status(self) -> dict:
+        """Detect whether a music/media app is currently open or playing."""
+        music_procs = {
+            "spotify", "music", "applemusic", "itunes", "vlc", "tidal", "deezer",
+            "foobar2000", "winamp", "amazonmusic", "youtubemusic", "soundcloud",
+            "audacious", "clementine", "mediamonkey",
+        }
+        matched: str | None = None
+        with contextlib.suppress(Exception):
+            import psutil
+
+            for p in psutil.process_iter(["name"]):
+                raw = (p.info.get("name") or "").lower().removesuffix(".exe").replace(" ", "")
+                if raw in music_procs:
+                    matched = p.info.get("name") or raw
+                    break
+        if not matched:
+            music_words = ("spotify", "apple music", "youtube music", "soundcloud",
+                           "tidal", "deezer", "bandcamp", "pandora")
+            for _hwnd, _pid, title in self.list_windows():
+                low = title.lower()
+                if any(w in low for w in music_words):
+                    matched = title[:60]
+                    break
+        status = self.media_status_fn()
+        active = bool(matched or status is not None)
+        playing = (status == "playing") if status in {"playing", "paused"} else None
+        return {"active": active, "playing": playing, "app": matched}
+
     def media_control(self, action: str, times: int = 1) -> dict:
         """Press a media key: works with Spotify, YouTube in a browser, and most players."""
         key = action.strip().lower().replace(" ", "_").replace("-", "_")

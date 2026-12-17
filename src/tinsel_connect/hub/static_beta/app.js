@@ -25,6 +25,7 @@ const state = {
   streamText: "",
   online: false,
   mediaPlaying: true,
+  mediaActive: false,
   darkMode: false,
   keepAwake: false,
   bluetoothOn: true,
@@ -241,6 +242,8 @@ function onEvent(ev) {
           state.volume = ev.task.result.level;
           state.muted = ev.task.result.level === 0;
           renderDeck();
+        } else if (["open_app", "close_app", "spotify_play", "open_spotify"].includes(ev.task.tool)) {
+          setTimeout(refreshMediaStatus, 1200);
         } else if (ev.task.tool === "spotify_play" && !ev.task.params?.queue) {
           state.mediaPlaying = true;
           renderDeck();
@@ -281,6 +284,21 @@ function onEvent(ev) {
 // ---------------------------------------------------------------- data
 async function loadConversations() { state.conversations = await api("/api/conversations"); }
 async function loadDevices() { state.devices = await api("/api/devices"); }
+let mediaTimer = null;
+async function refreshMediaStatus() {
+  if (!state.token) return;
+  try {
+    const res = await api("/api/media/status");
+    const nextActive = Boolean(res && res.active);
+    const nextPlaying = (typeof res?.playing === "boolean") ? res.playing : state.mediaPlaying;
+    if (nextActive !== state.mediaActive || nextPlaying !== state.mediaPlaying) {
+      state.mediaActive = nextActive;
+      state.mediaPlaying = nextPlaying;
+      if (!nextActive) state.queueOpen = false;
+      renderDeck();
+    }
+  } catch { /* ignore when offline */ }
+}
 async function loadTasks() {
   const rows = await api("/api/tasks?limit=120");
   state.tasks = new Map(rows.map((t) => [t.id, t]));
@@ -320,6 +338,12 @@ function renderShell() {
   renderTopbar();
   renderNav();
   renderPage();
+  refreshMediaStatus();
+  if (!mediaTimer) {
+    mediaTimer = setInterval(() => {
+      if (document.visibilityState === "visible") refreshMediaStatus();
+    }, 20000);
+  }
 }
 
 function renderTopbar() {
@@ -425,7 +449,7 @@ function renderDeck() {
     },
   });
   deck.replaceChildren(...[el("div", { class: "deck-inner" },
-    el("div", { class: "ctrl-group" },
+    state.mediaActive ? el("div", { class: "ctrl-group" },
       el("button", { type: "button", class: "ctrl-btn", title: "Previous track", onclick: () => sendText("Previous song") }, icon("prev")),
       el("button", {
         type: "button", class: "ctrl-btn",
@@ -442,14 +466,34 @@ function renderDeck() {
           renderDeck();
           if (state.queueOpen) loadQueue();
         },
-      }, icon("queue"), el("span", { text: "Queue" }))),
+      }, icon("queue"), el("span", { text: "Queue" }))) : null,
     el("div", { class: "vol-wrap" },
       el("button", {
         type: "button", class: "ctrl-btn" + (state.muted ? " active" : ""),
         title: state.muted ? "Unmute" : "Mute",
         onclick: () => { state.muted = !state.muted; renderDeck(); sendText(state.muted ? "Mute" : "Unmute"); },
       }, icon(state.muted ? "volumeX" : "volume")),
-      vol),
+      el("button", {
+        type: "button", class: "ctrl-btn", title: "Volume down", "aria-label": "Volume down",
+        onclick: () => {
+          state.volume = Math.max(0, state.volume - 5);
+          state.muted = state.volume === 0;
+          renderDeck();
+          sendText(`Set volume to ${state.volume}%`);
+        },
+        text: "−",
+      }),
+      vol,
+      el("button", {
+        type: "button", class: "ctrl-btn", title: "Volume up", "aria-label": "Volume up",
+        onclick: () => {
+          state.volume = Math.min(100, state.volume + 5);
+          state.muted = false;
+          renderDeck();
+          sendText(`Set volume to ${state.volume}%`);
+        },
+        text: "+",
+      })),
     el("div", { class: "ctrl-group" },
       el("button", { type: "button", class: "ctrl-btn", onclick: () => sendText("Take a screenshot") }, icon("camera"), el("span", { text: "Screen" })),
       el("button", { type: "button", class: "ctrl-btn", onclick: () => sendText("Read clipboard") }, icon("clipboard"), el("span", { text: "Clipboard" })),
