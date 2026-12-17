@@ -8,8 +8,15 @@ on:
         required: false
         default: "https://tinsel-connect-relay.tinsel-connect-relay.workers.dev"
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
+      - feat/portfolio-v0.4
+    paths:
+      - "src/tinsel_connect/beta_app.py"
+      - "scripts/macos/**"
+      - ".github/workflows/build-macos-dmg.yml"
+  release:
+    types: [published]
 
 jobs:
   build-macos-arm64:
@@ -48,8 +55,8 @@ jobs:
         with:
           name: TinselConnectBeta-macOS-arm64-dmg
           path: dist/TinselConnectBeta-macOS-*.dmg
-      - name: Attach DMG to GitHub Release (on v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach DMG to GitHub Release (on release publish)
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: dist/TinselConnectBeta-macOS-*.dmg
