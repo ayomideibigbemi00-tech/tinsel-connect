@@ -504,15 +504,25 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
     @app.post("/api/memories/reindex")
     async def reindex_memories(dev: dict = Depends(client)):
         if not hasattr(hub.model, "embed"):
-            return {"indexed": 0, "available": False}
+            return {"indexed": 0, "documents_indexed": 0, "available": False}
         indexed = 0
         for mem in hub.memory.list_memories():
             vec = await hub.model.embed(mem["content"])
             if vec is None:
-                return {"indexed": indexed, "available": False}
+                return {"indexed": indexed, "documents_indexed": 0, "available": False}
             hub.memory.save_embedding(mem["id"], "nomic-embed-text", vec)
             indexed += 1
-        return {"indexed": indexed, "available": True}
+        docs_indexed = 0
+        for d in hub.memory.list_documents():
+            full = hub.memory.get_document(d["id"])
+            if not full:
+                continue
+            vec = await hub.model.embed(f"{full['title']}\n{full['content'][:3500]}")
+            if vec is None:
+                break
+            hub.memory.save_document_embedding(full["id"], "nomic-embed-text", vec)
+            docs_indexed += 1
+        return {"indexed": indexed, "documents_indexed": docs_indexed, "available": True}
 
     @app.post("/api/memories")
     async def add_memory(body: MemoryBody, dev: dict = Depends(client)):

@@ -31,7 +31,9 @@ _INSTANT_REPLY_TOOLS = {
     "list_devices", "system_info", "send_file", "organise_folder", "image_search",
 }
 _VISUAL_Q_RE = re.compile(
-    r"\b(what(?:'s| is) on|describe|look at|see|read|explain|error|showing)\b", re.IGNORECASE
+    r"\b(what(?:'s| is) on|what(?:'s| is) open|describe|look at|see|read|explain|"
+    r"error|showing|summari[sz]e)\b",
+    re.IGNORECASE,
 )
 
 

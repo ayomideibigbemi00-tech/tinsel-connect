@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+
 jobs:
   test:
     strategy:
@@ -15,6 +16,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e ".[dev]"
-      - run: python -m ruff check src tests scripts
-      - run: python -m pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Python package and dev dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Lint Python (ruff)
+        run: python -m ruff check src tests scripts benchmarks
+      - name: Run Python test suite (pytest)
+        run: python -m pytest -q
+      - name: Check PWA JavaScript syntax
+        run: |
+          node --check src/tinsel_connect/hub/static_beta/app.js
+          node --check src/tinsel_connect/hub/static/app.js
+          node --check src/tinsel_connect/hub/static/sw.js
+      - name: Type-check Cloudflare Workers E2EE relay
+        working-directory: relay
+        run: |
+          npm ci
+          npx tsc --noEmit
+      - name: Run offline Agent Eval Harness (taint defense + hybrid RAG + rules)
+        run: python benchmarks/eval_suite.py --offline --out-md /tmp/eval.md --out-json /tmp/eval.json
+        if: runner.os == 'Linux'

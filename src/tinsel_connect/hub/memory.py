@@ -9,8 +9,9 @@ Five kinds of memory, one store:
 5. Searchable knowledge: ``documents`` (saved pages, research notes), FTS5-indexed.
 
 Everything here is inspectable, editable and deletable through the API.
-Search is keyword (FTS5 with BM25 ranking). Embedding search can be added later
-behind ``search_memories`` without changing callers.
+Search uses hybrid retrieval: SQLite FTS5 (BM25) combined with local vector
+cosine similarity via Reciprocal Rank Fusion (RRF), falling back cleanly to
+FTS5 keyword search whenever embeddings are unavailable.
 """
 
 from __future__ import annotations
@@ -43,6 +44,18 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
     return dot / (na * nb) if na > 0 and nb > 0 else 0.0
+
+
+def reciprocal_rank_fusion(ranked_lists: list[list[str]], k: int = 60) -> dict[str, float]:
+    """Fuse multiple ordered ID lists with Reciprocal Rank Fusion (RRF).
+
+    Score(id) = sum(1 / (k + rank)) across every list where id appears (1-based rank).
+    """
+    scores: dict[str, float] = {}
+    for ids in ranked_lists:
+        for rank, item_id in enumerate(ids, start=1):
+            scores[item_id] = scores.get(item_id, 0.0) + 1.0 / (k + rank)
+    return scores
 
 
 def _fts_query(text: str) -> str:
@@ -206,19 +219,22 @@ class MemoryStore:
         )
 
     def search_memories(self, query: str, limit: int = 8,
-                        query_vector: list[float] | None = None) -> list[dict]:
+                        query_vector: list[float] | None = None,
+                        rrf_k: int = 60) -> list[dict]:
+        """Hybrid search over memories using FTS5 (BM25) + cosine similarity via RRF."""
         by_id: dict[str, dict] = {}
-        scores: dict[str, float] = {}
+        fts_ids: list[str] = []
+        vec_ranked: list[tuple[float, str]] = []
         q = _fts_query(query)
         if q:
             rows = self.db.all(
                 "SELECT m.* FROM memories_fts f JOIN memories m ON m.rowid = f.rowid "
                 "WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
-                (q, limit),
+                (q, max(limit * 3, 20)),
             )
-            for rank, row in enumerate(rows):
+            for row in rows:
                 by_id[row["id"]] = row
-                scores[row["id"]] = 1.0 / (rank + 1)
+                fts_ids.append(row["id"])
         if query_vector:
             emb_rows = self.db.all(
                 "SELECT m.*, e.vector_json FROM memory_embeddings e "
@@ -232,17 +248,24 @@ class MemoryStore:
                 sim = cosine_similarity(query_vector, vec)
                 if sim >= 0.35:
                     by_id[row["id"]] = row
-                    scores[row["id"]] = scores.get(row["id"], 0.0) + sim
+                    vec_ranked.append((sim, row["id"]))
+        vec_ranked.sort(key=lambda item: item[0], reverse=True)
+        vec_ids = [item_id for _, item_id in vec_ranked[:max(limit * 3, 20)]]
+        scores = reciprocal_rank_fusion([fts_ids, vec_ids], k=rrf_k)
         ranked = sorted(by_id.values(), key=lambda m: scores.get(m["id"], 0.0), reverse=True)
         return ranked[:limit]
 
-    def context_memories(self, query: str, limit: int = 8) -> list[dict]:
+    def context_memories(self, query: str, limit: int = 8,
+                         query_vector: list[float] | None = None) -> list[dict]:
         """Memories to put in the model's context: preferences always, plus matches."""
         prefs = self.db.all(
             "SELECT * FROM memories WHERE category = 'preference' ORDER BY updated_at DESC LIMIT 5"
         )
         seen = {m["id"] for m in prefs}
-        hits = [m for m in self.search_memories(query, limit) if m["id"] not in seen]
+        hits = [
+            m for m in self.search_memories(query, limit, query_vector=query_vector)
+            if m["id"] not in seen
+        ]
         return (prefs + hits)[:limit]
 
     # -- documents (searchable knowledge) ----------------------------------------
@@ -267,17 +290,58 @@ class MemoryStore:
     def delete_document(self, did: str) -> bool:
         return bool(self.db.execute("DELETE FROM documents WHERE id = ?", (did,)).rowcount)
 
-    def search_documents(self, query: str, limit: int = 5) -> list[dict]:
-        q = _fts_query(query)
-        if not q:
-            return []
-        return self.db.all(
-            "SELECT d.id, d.title, d.source, d.trusted, d.created_at, "
-            "snippet(documents_fts, 1, '[', ']', ' … ', 24) AS snippet "
-            "FROM documents_fts f JOIN documents d ON d.rowid = f.rowid "
-            "WHERE documents_fts MATCH ? ORDER BY bm25(documents_fts) LIMIT ?",
-            (q, limit),
+    def save_document_embedding(self, did: str, model: str, vector: list[float]) -> None:
+        self.db.execute(
+            "INSERT INTO document_embeddings(document_id, model, vector_json, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(document_id) DO UPDATE SET "
+            "model = excluded.model, vector_json = excluded.vector_json, "
+            "updated_at = excluded.updated_at",
+            (did, model, json.dumps(vector), now()),
         )
+
+    def search_documents(self, query: str, limit: int = 5,
+                         query_vector: list[float] | None = None,
+                         rrf_k: int = 60) -> list[dict]:
+        """Hybrid search over saved documents using FTS5 (BM25) + cosine similarity via RRF."""
+        by_id: dict[str, dict] = {}
+        fts_ids: list[str] = []
+        vec_ranked: list[tuple[float, str]] = []
+        q = _fts_query(query)
+        if q:
+            rows = self.db.all(
+                "SELECT d.id, d.title, d.source, d.trusted, d.created_at, "
+                "snippet(documents_fts, 1, '[', ']', ' … ', 24) AS snippet "
+                "FROM documents_fts f JOIN documents d ON d.rowid = f.rowid "
+                "WHERE documents_fts MATCH ? ORDER BY bm25(documents_fts) LIMIT ?",
+                (q, max(limit * 3, 15)),
+            )
+            for row in rows:
+                by_id[row["id"]] = row
+                fts_ids.append(row["id"])
+        if query_vector:
+            emb_rows = self.db.all(
+                "SELECT d.id, d.title, d.source, d.trusted, d.created_at, d.content, "
+                "e.vector_json FROM document_embeddings e "
+                "JOIN documents d ON d.id = e.document_id"
+            )
+            for row in emb_rows:
+                try:
+                    vec = json.loads(row.pop("vector_json"))
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                content = row.pop("content", "")
+                sim = cosine_similarity(query_vector, vec)
+                if sim >= 0.35:
+                    if row["id"] not in by_id:
+                        preview = " ".join(content.split())[:220]
+                        row["snippet"] = preview + (" …" if len(content) > 220 else "")
+                        by_id[row["id"]] = row
+                    vec_ranked.append((sim, row["id"]))
+        vec_ranked.sort(key=lambda item: item[0], reverse=True)
+        vec_ids = [item_id for _, item_id in vec_ranked[:max(limit * 3, 15)]]
+        scores = reciprocal_rank_fusion([fts_ids, vec_ids], k=rrf_k)
+        ranked = sorted(by_id.values(), key=lambda d: scores.get(d["id"], 0.0), reverse=True)
+        return ranked[:limit]
 
     # -- activity -------------------------------------------------------------------
     def activity(self, day: str = "yesterday", reference: datetime | None = None) -> dict:
