@@ -72,6 +72,7 @@ PYEOF
     --exclude-module tokenizers \
     --exclude-module huggingface_hub \
     --exclude-module sounddevice \
+    --collect-data certifi \
     --add-data "src/tinsel_connect/hub/static:tinsel_connect/hub/static" \
     --add-data "src/tinsel_connect/hub/static_beta:tinsel_connect/hub/static_beta" \
     "$ENTRY"

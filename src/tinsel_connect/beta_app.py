@@ -236,6 +236,13 @@ def main(argv: list[str] | None = None) -> None:
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    try:
+        import certifi
+
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", certifi.where())
+    except Exception as exc:  # noqa: BLE001
+        log.debug("certifi not available: %s", exc)
     cfg = load_config()
     cfg.port = args.port
     hub = Hub(cfg)
@@ -245,6 +252,7 @@ def main(argv: list[str] | None = None) -> None:
     relay: RelayClient | None = None
     if args.relay:
         relay = RelayClient(args.relay, app, hub)
+        app.state.relay_client = relay
         app.state.relay_public_url = relay.public_url
         log.info("Relay room URL: %s", relay.public_url)
 

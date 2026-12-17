@@ -25,6 +25,16 @@ import websockets
 log = logging.getLogger("tinsel.relay")
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    """Use certifi's CA bundle when available (critical for PyInstaller macOS .app bundles)."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # noqa: BLE001
+        return ssl.create_default_context()
+
+
 def ensure_relay_identity(db) -> tuple[str, str]:
     """Return persistent (room_id, secret) for this hub, generating once if missing."""
     room = db.get_setting("_relay_room_id")
@@ -88,7 +98,7 @@ class RelayClient:
 
     async def connect_once(self) -> None:
         url = self._ws_url()
-        ssl_ctx = ssl.create_default_context() if url.startswith("wss://") else None
+        ssl_ctx = _build_ssl_context() if url.startswith("wss://") else None
         async with websockets.connect(url, ssl=ssl_ctx, max_size=25 * 1024 * 1024,
                                       ping_interval=25, ping_timeout=20,
                                       open_timeout=15) as ws:
