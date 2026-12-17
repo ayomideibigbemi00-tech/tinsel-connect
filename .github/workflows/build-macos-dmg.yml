@@ -29,6 +29,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Run macOS unit & real Apple Silicon hardware command tests
+        run: |
+          python3 -m pip install -e ".[agent,beta,dev]" --quiet
+          python3 -m pytest tests/test_macos_actions.py -v
       - name: Build TinselConnect-macOS-arm64.dmg (Menu Bar app)
         run: |
           RELAY="${{ github.event.inputs.relay_url || 'https://tinsel-connect-relay.tinsel-connect-relay.workers.dev' }}"

@@ -238,6 +238,7 @@ def default_start_apps() -> list[dict]:
             Path("/Applications"),
             Path("/System/Applications"),
             Path("/System/Applications/Utilities"),
+            Path("/System/Volumes/Preboot/Cryptexes/App/System/Applications"),
             Path.home() / "Applications",
         ]
         for root in roots:
@@ -250,6 +251,14 @@ def default_start_apps() -> list[dict]:
                         if key not in seen:
                             seen.add(key)
                             found.append({"name": entry.stem, "appid": str(entry)})
+                    elif entry.is_dir() and not entry.name.startswith("."):
+                        with contextlib.suppress(OSError):
+                            for sub in sorted(entry.iterdir()):
+                                if sub.suffix.lower() == ".app":
+                                    key = sub.stem.lower()
+                                    if key not in seen:
+                                        seen.add(key)
+                                        found.append({"name": sub.stem, "appid": str(sub)})
         return found
     if os.name != "nt":
         return []
@@ -1047,7 +1056,7 @@ class Actions:
         if not spec:
             raise ActionError(f"'{app}' is not an approved app. Approved apps: "
                               f"{', '.join(sorted(self.cfg.apps))}.")
-        if spec.get("shortcut") or spec.get("uri"):
+        if spec.get("shortcut") or spec.get("uri") or spec.get("mac_app"):
             return key, spec, []
         for cand in spec.get("candidates", []):
             found = cand if os.path.isabs(cand) and os.path.exists(cand) else shutil.which(cand)
@@ -1101,6 +1110,18 @@ class Actions:
         if exe:
             return {"label": Path(exe).stem, "candidates": [exe],
                     "process": Path(exe).name}
+        if sys.platform == "darwin":
+            # Fallback to macOS Launch Services (finds App Store, Cryptex, & iOS-on-Mac apps).
+            clean = app.strip()
+            try:
+                res = subprocess.run(
+                    ["open", "-Ra", clean],
+                    capture_output=True, text=True, timeout=4,
+                )
+                if res.returncode == 0:
+                    return {"label": clean, "mac_app": clean, "process": clean}
+            except (OSError, subprocess.SubprocessError):
+                pass
         return None
 
     def _not_installed(self, app: str) -> str:
