@@ -1786,7 +1786,25 @@ class Actions:
 
     def lock_screen(self) -> dict:
         if sys.platform == "darwin":
-            subprocess.run(["pmset", "displaysleepnow"], check=False, timeout=5)
+            locked = False
+            try:
+                import ctypes
+
+                lib = ctypes.CDLL(
+                    "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+                )
+                lib.SACLockScreenImmediate()
+                locked = True
+            except Exception:  # noqa: BLE001 - fall back to Control+Cmd+Q / display sleep
+                res = subprocess.run(
+                    ["osascript", "-e",
+                     'tell application "System Events" to keystroke "q" '
+                     'using {control down, command down}'],
+                    capture_output=True, timeout=5,
+                )
+                locked = res.returncode == 0
+            if not locked:
+                subprocess.run(["pmset", "displaysleepnow"], check=False, timeout=5)
             return {"summary": "Locked the Mac."}
         if os.name != "nt":
             raise ActionError("Locking is only implemented on Windows and macOS so far.")
