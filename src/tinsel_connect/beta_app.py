@@ -46,9 +46,16 @@ def _mac_launch_agent_path() -> Path:
 
 
 def _pick_free_port(preferred: int) -> int:
-    """Return preferred port if available on 127.0.0.1, else pick the next free port."""
+    """Return preferred port if nothing is listening on 127.0.0.1, else pick next free port."""
     for candidate in (preferred, *range(preferred + 1, preferred + 20), 0):
+        if candidate > 0:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.15)
+                if probe.connect_ex(("127.0.0.1", candidate)) == 0:
+                    continue  # Something is already listening here!
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             try:
                 s.bind(("127.0.0.1", candidate))
                 return s.getsockname()[1]
