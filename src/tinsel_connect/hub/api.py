@@ -252,7 +252,11 @@ def create_app(cfg: HubConfig | None = None, hub: Hub | None = None) -> FastAPI:
     # ---- public ------------------------------------------------------------------------
     @app.get("/api/health")
     async def health():
-        return {"ok": True, "product": hub.cfg.product_name, "version": __version__}
+        out: dict[str, Any] = {"ok": True, "product": hub.cfg.product_name, "version": __version__}
+        rc = getattr(app.state, "relay_client", None)
+        if rc is not None:
+            out["relay_connected"] = bool(rc.connected)
+        return out
 
     @app.post("/api/pair")
     async def pair(body: PairBody):

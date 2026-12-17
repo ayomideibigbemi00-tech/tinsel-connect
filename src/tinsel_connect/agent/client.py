@@ -55,7 +55,15 @@ class AgentClient:
 
     async def connect_once(self) -> None:
         url = self.cfg.ws_url()
-        ssl_ctx = ssl.create_default_context() if url.startswith("wss://") else None
+        if url.startswith("wss://"):
+            try:
+                import certifi
+
+                ssl_ctx = ssl.create_default_context(cafile=certifi.where())
+            except Exception:  # noqa: BLE001
+                ssl_ctx = ssl.create_default_context()
+        else:
+            ssl_ctx = None
         async with websockets.connect(url, ssl=ssl_ctx, max_size=40 * 1024 * 1024,
                                       ping_interval=20, ping_timeout=20,
                                       open_timeout=15) as ws:

@@ -32,22 +32,25 @@ jobs:
         run: |
           RELAY="${{ github.event.inputs.relay_url || 'https://tinsel-connect-relay.tinsel-connect-relay.workers.dev' }}"
           bash scripts/macos/build-beta-dmg.sh "$RELAY"
-      - name: Smoke-test built macOS .app bundle
+      - name: Smoke-test built macOS .app bundle (including live Cloudflare Relay TLS)
         run: |
           TMP_HUB="$(mktemp -d)"
           TMP_AGENT="$(mktemp -d)"
           TINSEL_HUB_DIR="$TMP_HUB" TINSEL_AGENT_DIR="$TMP_AGENT" \
-            dist/TinselConnectBeta.app/Contents/MacOS/TinselConnectBeta --port 18765 --no-browser &
+            dist/TinselConnectBeta.app/Contents/MacOS/TinselConnectBeta --port 18765 --no-browser >"$TMP_HUB/out.log" 2>&1 &
           PID=$!
-          for i in $(seq 1 25); do
-            if curl -sf http://127.0.0.1:18765/api/health; then
-              echo ""
+          for i in $(seq 1 30); do
+            HEALTH="$(curl -sf http://127.0.0.1:18765/api/health || true)"
+            if echo "$HEALTH" | grep -q '"relay_connected":true'; then
+              echo "HEALTH=$HEALTH"
               curl -sf http://127.0.0.1:18765/beta/pair | grep -q "<svg"
               kill "$PID" 2>/dev/null || true
               exit 0
             fi
             sleep 0.5
           done
+          echo "FAILED: relay did not connect. Logs:"
+          cat "$TMP_HUB/out.log" || true
           kill "$PID" 2>/dev/null || true
           exit 1
       - name: Upload macOS ARM64 DMG artifact
