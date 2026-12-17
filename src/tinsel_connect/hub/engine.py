@@ -39,7 +39,8 @@ log = logging.getLogger(__name__)
 # What each tool's output can carry: "web" (instructions planted by others) and/or
 # "private" (the user's own data, which must not leave without asking).
 UNTRUSTED_SOURCES = {"web_fetch": {"web"}, "web_search": {"web"}, "read_file": {"private"},
-                     "get_clipboard": {"private"}, "run_shell": {"web", "private"}}
+                     "get_clipboard": {"private"}, "run_shell": {"web", "private"},
+                     "screenshot": {"web", "private"}}
 READ_ONLY = {"web_search", "web_fetch", "recall", "activity", "list_devices", "find_files",
              "list_folder", "read_file", "system_info", "screenshot", "list_open_windows",
              "get_clipboard", "list_schedules"}

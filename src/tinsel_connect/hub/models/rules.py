@@ -99,7 +99,10 @@ def parse_command(text: str) -> list[ToolCall] | str | None:
         return [_call("open_project", project=project)]
 
     if re.search(r"\b(screenshot|screen shot|screen capture|"
-                 r"what(?:'s| is) on my screen|look at my screen|describe my screen)\b", t):
+                 r"what(?:'s| is) on my screen|what error is on my screen|"
+                 r"explain (?:this |the )?error on my screen|"
+                 r"summari[sz]e what(?:'s| is) open(?: on my (?:laptop|screen|pc))?|"
+                 r"look at my screen|describe my screen)\b", t):
         return [_call("screenshot")]
 
     if re.search(r"\brun (?:the |my )?tests?\b", t):

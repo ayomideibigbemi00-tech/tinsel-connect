@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 (2026-12-17)
+
+- **Hybrid Semantic Memory (Local RAG):** Added `document_embeddings` table and upgraded
+  `search_memories` + `search_documents` to fuse SQLite FTS5 (BM25) and local Ollama
+  cosine similarity using **Reciprocal Rank Fusion (RRF)**, with auto-embedding on
+  `remember` / saved web pages and clean FTS5 fallback when embeddings are unavailable.
+- **36-Case Agent Evaluation Harness:** Added `benchmarks/eval_suite.py`,
+  `benchmarks/eval_cases.json`, and `benchmarks/AGENT_EVAL_SCOREBOARD.md` measuring
+  tool-selection & argument validity, multi-step chaining, end-to-end structural
+  prompt-injection block rate, hybrid RAG recall, p50/p95 latency, and GPU VRAM.
+- **Multimodal Screen Assistant & Visual Taint Tracking:** Added `"screenshot"` to
+  `UNTRUSTED_SOURCES` (`{"web", "private"}`) so visual prompt injections cannot trigger
+  silent write/egress tools; expanded visual screen inspection routing (`"what error is
+  on my screen?"`, `"summarize what's open on my laptop"`).
+- **Zero-Knowledge E2EE Beta Relay & Windows Tray App:** Cloudflare Workers Durable
+  Objects relay (`relay/`), AES-256-GCM `#k=` fragment encryption (`hub/crypto.py`),
+  monochrome PWA UI (`hub/static_beta/`), and `TinselConnectBeta.exe` builder.
+- **Reliability, Controls & Hardening:** VAPID Web Push, scheduler, Siri `/api/ask`,
+  universal app/game launcher (Steam/Epic/Store/App Paths), exact COM volume/mute &
+  64-bit clipboard, Spotify Queue UI & multi-song queuing, SQLite backup (`/api/backup`),
+  DNS-rebinding pinning, and full-stack GitHub Actions CI (Python + JS + Relay TS).
+
 ## 0.3.2 (2026-12-14)
 
 - `close_app` closes an app's windows first, like clicking X, and only terminates

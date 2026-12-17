@@ -184,6 +184,13 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     vector_json TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS document_embeddings (
+    document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    vector_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 """
 
 

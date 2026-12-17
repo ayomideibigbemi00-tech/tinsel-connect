@@ -96,6 +96,14 @@ class HubTools:
                 "summary": f"Here {'is' if len(stored) == 1 else 'are'} {len(stored)} "
                            f"image{'s' if len(stored) != 1 else ''} for '{query}'."}
 
+    async def _embed_text(self, text: str) -> list[float] | None:
+        if self.model is None or not hasattr(self.model, "embed"):
+            return None
+        try:
+            return await self.model.embed(text[:4000])
+        except Exception:  # noqa: BLE001 - best-effort; FTS5 fallback is always available
+            return None
+
     async def _web_fetch(self, url: str, selector: str | None = None, save: bool = False) -> dict:
         try:
             page = await self.web.fetch(url, selector)
@@ -103,8 +111,11 @@ class HubTools:
             return {"ok": False, "error": str(exc), "url": url}
         saved = None
         if save and page["text"]:
-            saved = self.memory.add_document(page["title"] or page["url"], page["url"],
-                                             page["text"])["id"]
+            doc = self.memory.add_document(page["title"] or page["url"], page["url"], page["text"])
+            saved = doc["id"]
+            vec = await self._embed_text(f"{doc['title']}\n{page['text'][:3500]}")
+            if vec:
+                self.memory.save_document_embedding(saved, "nomic-embed-text", vec)
         preview = page["text"][:400].replace("\n", " ")
         summary = f"Read '{page['title'] or page['url']}' ({len(page['text'])} characters)"
         if selector:
@@ -143,17 +154,22 @@ class HubTools:
             mem = self.memory.add_memory(content, category, project, source="assistant")
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        vec = await self._embed_text(mem["content"])
+        if vec:
+            self.memory.save_embedding(mem["id"], "nomic-embed-text", vec)
         return {"ok": True, "memory_id": mem["id"], "summary": f"Got it, I'll remember: "
                 f"{mem['content']}"}
 
     async def _recall(self, query: str) -> dict:
-        mems = self.memory.search_memories(query)
-        docs = self.memory.search_documents(query)
+        qvec = await self._embed_text(query)
+        mems = self.memory.search_memories(query, query_vector=qvec)
+        docs = self.memory.search_documents(query, query_vector=qvec)
         items = [f"- {m['content']}" for m in mems] + [
             f"- (saved page) {d['title']}: {d['snippet']}" for d in docs]
         return {"ok": True, "memories": [{"id": m["id"], "category": m["category"],
                                           "content": m["content"]} for m in mems],
                 "documents": docs,
+                "hybrid": qvec is not None,
                 "summary": ("Here's what I have:\n" + "\n".join(items)) if items
                 else f"I don't have anything saved about '{query}'."}
 
