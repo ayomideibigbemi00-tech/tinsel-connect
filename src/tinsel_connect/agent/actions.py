@@ -88,9 +88,12 @@ def default_launcher(argv: list[str], cwd: str | None = None) -> None:
 
 
 def default_open_path(path: str) -> None:
-    """Open a file or shortcut the way double-clicking it would."""
+    """Open a file, app, or URI the way double-clicking it would."""
     if os.name == "nt":
         os.startfile(path)  # noqa: S606 - a Start Menu shortcut chosen by name
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path], stdout=subprocess.DEVNULL,  # noqa: S603,S607
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         subprocess.Popen(["xdg-open", path], stdout=subprocess.DEVNULL,  # noqa: S603,S607
                          stderr=subprocess.DEVNULL, start_new_session=True)
@@ -227,7 +230,27 @@ def default_app_paths() -> dict[str, str]:
 
 
 def default_start_apps() -> list[dict]:
-    """Every app in the Start menu, Microsoft Store apps included (they have no .lnk)."""
+    """Every installed app: Start menu / Store on Windows, .app bundles on macOS."""
+    if sys.platform == "darwin":
+        found: list[dict] = []
+        seen: set[str] = set()
+        roots = [
+            Path("/Applications"),
+            Path("/System/Applications"),
+            Path("/System/Applications/Utilities"),
+            Path.home() / "Applications",
+        ]
+        for root in roots:
+            if not root.is_dir():
+                continue
+            with contextlib.suppress(OSError):
+                for entry in sorted(root.iterdir()):
+                    if entry.suffix.lower() == ".app":
+                        key = entry.stem.lower()
+                        if key not in seen:
+                            seen.add(key)
+                            found.append({"name": entry.stem, "appid": str(entry)})
+        return found
     if os.name != "nt":
         return []
     exe = shutil.which("powershell.exe") or "powershell.exe"
@@ -252,8 +275,11 @@ MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2,
 
 
 def default_press_key(vk: int) -> None:
+    if sys.platform == "darwin":
+        _mac_media_key(vk)
+        return
     if os.name != "nt":
-        raise ActionError("Media keys are only implemented on Windows so far.")
+        raise ActionError("Media keys are only implemented on Windows and macOS so far.")
     import ctypes
 
     user32 = ctypes.windll.user32
@@ -261,8 +287,66 @@ def default_press_key(vk: int) -> None:
     user32.keybd_event(vk, 0, 0x1 | 0x2, 0)  # key up
 
 
+def _mac_media_key(vk: int) -> None:
+    """Handle media & volume keys natively on macOS via AppleScript (osascript)."""
+    if vk == MEDIA_KEYS["volume_up"]:
+        script = "set volume output volume ((output volume of (get volume settings)) + 6)"
+        subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+        return
+    if vk == MEDIA_KEYS["volume_down"]:
+        script = "set volume output volume ((output volume of (get volume settings)) - 6)"
+        subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+        return
+    if vk == MEDIA_KEYS["mute"]:
+        script = "set volume output muted (not (output muted of (get volume settings)))"
+        subprocess.run(["osascript", "-e", script], check=False, timeout=5)
+        return
+    cmd_map = {
+        MEDIA_KEYS["play_pause"]: ("playpause", "playpause"),
+        MEDIA_KEYS["next"]: ("next track", "next track"),
+        MEDIA_KEYS["previous"]: ("previous track", "previous track"),
+        MEDIA_KEYS["stop"]: ("pause", "stop"),
+    }
+    pair = cmd_map.get(vk)
+    if not pair:
+        raise ActionError("Unsupported media key on macOS.")
+    sp_cmd, mu_cmd = pair
+    script = (
+        f'if application "Spotify" is running then\n'
+        f'  tell application "Spotify" to {sp_cmd}\n'
+        f'else if application "Music" is running then\n'
+        f'  tell application "Music" to {mu_cmd}\n'
+        f'else\n'
+        f'  error "No supported media player (Spotify or Music) is running."\n'
+        f'end if'
+    )
+    res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=6)
+    if res.returncode != 0:
+        msg = (res.stderr or "").strip()[:200]
+        raise ActionError(msg or "Open Spotify or Apple Music on your Mac to control playback.")
+
+
 def default_media_status() -> str | None:
-    """Return 'playing', 'paused', or None via Windows Global System Media Controls."""
+    """Return 'playing', 'paused', or None via Windows GSMTC or macOS AppleScript."""
+    if sys.platform == "darwin":
+        script = (
+            'if application "Spotify" is running then\n'
+            '  tell application "Spotify" to return (player state as string)\n'
+            'else if application "Music" is running then\n'
+            '  tell application "Music" to return (player state as string)\n'
+            'end if'
+        )
+        try:
+            res = subprocess.run(["osascript", "-e", script],
+                                 capture_output=True, text=True, timeout=4)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        val = (res.stdout or "").strip().lower()
+        if val == "playing":
+            return "playing"
+        if val in {"paused", "stopped"}:
+            return "paused"
+        return None
     if os.name != "nt":
         return None
     exe = shutil.which("powershell.exe") or "powershell.exe"
@@ -297,7 +381,30 @@ def default_media_status() -> str | None:
 
 
 def default_list_windows() -> list[tuple[int, int, str]]:
-    """Visible top-level windows as (handle, process id, title). Windows only."""
+    """Visible top-level windows as (handle, process id, title)."""
+    if sys.platform == "darwin":
+        script = (
+            'tell application "System Events"\n'
+            '  set out to ""\n'
+            '  repeat with p in (every application process whose background only is false)\n'
+            '    set out to out & (unix id of p) & "|" & (name of p) & linefeed\n'
+            '  end repeat\n'
+            '  return out\n'
+            'end tell'
+        )
+        try:
+            res = subprocess.run(["osascript", "-e", script],
+                                 capture_output=True, text=True, timeout=6)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        found: list[tuple[int, int, str]] = []
+        for idx, line in enumerate((res.stdout or "").splitlines(), start=1):
+            if "|" not in line:
+                continue
+            pid_s, title = line.split("|", 1)
+            with contextlib.suppress(ValueError):
+                found.append((idx, int(pid_s.strip()), title.strip()))
+        return found
     if os.name != "nt":
         return []
     import ctypes
@@ -657,6 +764,23 @@ def default_system_toggle(setting: str, enabled: bool) -> str:
                       f'to set dark mode to {val}')
             subprocess.run(["osascript", "-e", script], check=False, timeout=10)
             return "Dark mode enabled." if enabled else "Light mode enabled."
+        if setting == "wifi":
+            state = "on" if enabled else "off"
+            subprocess.run(["networksetup", "-setairportpower", "Wi-Fi", state],
+                           check=False, timeout=10)
+            return "Wi-Fi turned on." if enabled else "Wi-Fi turned off."
+        if setting == "bluetooth":
+            blueutil = shutil.which("blueutil") or (
+                "/opt/homebrew/bin/blueutil"
+                if os.path.exists("/opt/homebrew/bin/blueutil") else None
+            )
+            if not blueutil:
+                raise ActionError(
+                    "Bluetooth toggle on macOS requires 'blueutil' "
+                    "(install via: brew install blueutil)."
+                )
+            subprocess.run([blueutil, "-p", "1" if enabled else "0"], check=False, timeout=10)
+            return "Bluetooth turned on." if enabled else "Bluetooth turned off."
         raise ActionError(f"Toggling '{setting}' is not implemented on macOS yet.")
     if os.name != "nt":
         raise ActionError("System toggles are only implemented on Windows and macOS so far.")
@@ -963,6 +1087,9 @@ class Actions:
             return {"label": g["name"], "uri": g["uri"]}
         if match in store:
             entry = store[match]
+            if sys.platform == "darwin" and str(entry["appid"]).endswith(".app"):
+                return {"label": entry["name"], "mac_app": entry["appid"],
+                        "process": entry["name"]}
             # Store apps start through the AppsFolder shell namespace.
             return {"label": entry["name"], "shortcut": f"shell:AppsFolder\\{entry['appid']}",
                     "process": f"{entry['name'].split()[0]}.exe"}
@@ -1029,6 +1156,14 @@ class Actions:
     def open_app(self, app: str, path: str | None = None) -> dict:
         key, spec, argv = self._app_argv(app)
         label = spec.get("label", key)
+        if spec.get("mac_app"):
+            cmd = ["open", "-a", spec["mac_app"]]
+            if path:
+                target = self.sandbox.resolve(path, must_exist=True)
+                cmd.append(str(target))
+            self.launch(cmd, None)
+            where = f" with {self.sandbox.display(Path(cmd[-1]))}" if path else ""
+            return {"app": label, "summary": f"Opened {label}{where}."}
         if spec.get("uri"):
             if path:
                 raise ActionError(f"I can launch {label}, but not with a file argument.")
@@ -1062,6 +1197,14 @@ class Actions:
                 raise
             key, spec = app.strip(), {}
         label = spec.get("label", key)
+        if sys.platform == "darwin" and not force:
+            esc = label.replace('"', '\\"')
+            res = subprocess.run(
+                ["osascript", "-e", f'tell application "{esc}" to quit'],
+                capture_output=True, text=True, timeout=6,
+            )
+            if res.returncode == 0:
+                return {"closed": 1, "summary": f"Closed {label}."}
         names = {spec["process"].lower()} if spec.get("process") else set()
         if not names and not self.cfg.full_access:
             raise ActionError(f"I don't know how to close {label}.")
@@ -1488,6 +1631,40 @@ class Actions:
 
     # ---- screen and system ------------------------------------------------------------
     def screenshot(self) -> dict:
+        if sys.platform == "darwin":
+            import tempfile
+
+            from PIL import Image
+
+            fd, tmp_jpg = tempfile.mkstemp(suffix=".jpg")
+            os.close(fd)
+            try:
+                res = subprocess.run(
+                    ["screencapture", "-x", "-t", "jpg", tmp_jpg],
+                    capture_output=True, text=True, timeout=10,
+                )
+                p = Path(tmp_jpg)
+                if res.returncode != 0 or not p.is_file() or p.stat().st_size == 0:
+                    raise ActionError(
+                        "Couldn't capture the Mac screen. Enable Screen Recording for "
+                        "TinselConnectBeta in System Settings → Privacy & Security."
+                    )
+                with Image.open(p) as raw_img:
+                    img = raw_img.convert("RGB")
+                if img.width > self.cfg.screenshot_max_width:
+                    ratio = self.cfg.screenshot_max_width / img.width
+                    img = img.resize((self.cfg.screenshot_max_width, int(img.height * ratio)))
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=80)
+                data = buf.getvalue()
+                name = f"screenshot-{datetime.now():%Y%m%d-%H%M%S}.jpg"
+                return {"width": img.width, "height": img.height,
+                        "attachments": [{"name": name, "mime": "image/jpeg",
+                                         "data_b64": base64.b64encode(data).decode()}],
+                        "summary": f"Here's the screen ({img.width}x{img.height})."}
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_jpg)
         try:
             from PIL import ImageGrab
         except ImportError as exc:
@@ -1655,6 +1832,14 @@ class Actions:
                 raise
             key, spec = app.strip(), {}
         label = spec.get("label", key)
+        if sys.platform == "darwin" and act == "focus":
+            esc = label.replace('"', '\\"')
+            res = subprocess.run(
+                ["osascript", "-e", f'tell application "{esc}" to activate'],
+                capture_output=True, text=True, timeout=6,
+            )
+            if res.returncode == 0:
+                return {"action": act, "windows": [label], "summary": f"Focused {label}."}
         names = {spec["process"].lower()} if spec.get("process") else set()
         procs = self._matching_processes(app, names)
         windows = self._matching_windows(app, {p.pid for p in procs})
