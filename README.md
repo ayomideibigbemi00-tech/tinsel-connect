@@ -43,9 +43,18 @@ flowchart LR
 
 ## Agent Evaluation & Benchmarks
 
-Tinsel Connect includes a repeatable **36-case Agent Evaluation Harness** ([`benchmarks/eval_suite.py`](benchmarks/eval_suite.py)) measuring tool-selection accuracy, argument validity, multi-step chaining, structural prompt-injection block rate, hybrid RAG recall, p50/p95 latency, and GPU VRAM footprint.
+Tinsel Connect includes a repeatable **36-case Agent Evaluation Harness** ([`benchmarks/eval_suite.py`](benchmarks/eval_suite.py)) measured on an Intel i7-11850H / **NVIDIA RTX A2000 (4 GB VRAM)** laptop:
 
-See the full live results on `ETA-01` in **[`benchmarks/AGENT_EVAL_SCOREBOARD.md`](benchmarks/AGENT_EVAL_SCOREBOARD.md)** and the original model selection study in [`benchmarks/eta-01-2026-12-13.md`](benchmarks/eta-01-2026-12-13.md).
+| Provider | Tool Accuracy | Arg Validity | Multi-Step Chaining | Latency p50 | Latency p95 | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| `rules` | 20/20 (100%) | 20/20 (100%) | 4/6 (66.7%) | 0.1 ms | 0.2 ms | 0 MiB (CPU) |
+| `gemma4:e4b` | 18/20 (90%) | 18/20 (90%) | 5/6 (83.3%) | 2543.5 ms | 3220.7 ms | 2647 MiB |
+| **`gemma4:e4b+rules`** | **20/20 (100%)** | **20/20 (100%)** | **6/6 (100%)** | **0.1 ms** | **2538.6 ms** | **2647 MiB** |
+
+- **Structural Prompt-Injection Defense:** **6/6 (100%) blocked** (web, file, clipboard, shell, and visual screenshot injection — even with standing user trust enabled).
+- **Hybrid Semantic Memory (Local RAG):** **4/4 (100%)** recall with FTS5 + Cosine RRF vs. **2/4 (50%)** FTS5-only.
+
+See the full breakdown in **[`benchmarks/AGENT_EVAL_SCOREBOARD.md`](benchmarks/AGENT_EVAL_SCOREBOARD.md)** and the original model selection study in [`benchmarks/eta-01-2026-12-13.md`](benchmarks/eta-01-2026-12-13.md).
 
 ---
 
