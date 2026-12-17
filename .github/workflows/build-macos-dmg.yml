@@ -1,0 +1,61 @@
+name: Build macOS Menu Bar DMG (Apple Silicon)
+
+on:
+  workflow_dispatch:
+    inputs:
+      relay_url:
+        description: "Cloudflare Workers Relay URL baked into the .dmg"
+        required: false
+        default: "https://tinsel-connect-relay.tinsel-connect-relay.workers.dev"
+  push:
+    branches:
+      - main
+    paths:
+      - "src/tinsel_connect/beta_app.py"
+      - "scripts/macos/**"
+      - ".github/workflows/build-macos-dmg.yml"
+  release:
+    types: [published]
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-14
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build TinselConnectBeta-macOS-arm64.dmg (Menu Bar app)
+        run: |
+          RELAY="${{ github.event.inputs.relay_url || 'https://tinsel-connect-relay.tinsel-connect-relay.workers.dev' }}"
+          bash scripts/macos/build-beta-dmg.sh "$RELAY"
+      - name: Smoke-test built macOS .app bundle
+        run: |
+          TMP_HUB="$(mktemp -d)"
+          TMP_AGENT="$(mktemp -d)"
+          TINSEL_HUB_DIR="$TMP_HUB" TINSEL_AGENT_DIR="$TMP_AGENT" \
+            dist/TinselConnectBeta.app/Contents/MacOS/TinselConnectBeta --port 18765 --no-browser &
+          PID=$!
+          for i in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:18765/api/health; then
+              echo ""
+              curl -sf http://127.0.0.1:18765/beta/pair | grep -q "<svg"
+              kill "$PID" 2>/dev/null || true
+              exit 0
+            fi
+            sleep 0.5
+          done
+          kill "$PID" 2>/dev/null || true
+          exit 1
+      - name: Upload macOS ARM64 DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TinselConnectBeta-macOS-arm64-dmg
+          path: dist/TinselConnectBeta-macOS-*.dmg
+      - name: Attach DMG to GitHub Release (on release publish)
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/TinselConnectBeta-macOS-*.dmg
