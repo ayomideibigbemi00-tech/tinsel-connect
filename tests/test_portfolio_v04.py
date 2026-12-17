@@ -208,3 +208,33 @@ async def test_multimodal_screen_vision_attaches_image_and_enforces_taint(
     assert len(approvals) == 1
     assert approvals[0]["tool"] == "web_fetch"
     hub.db.close()
+
+
+def test_macos_menubar_icon_and_launch_agent_toggle(tmp_path: Path, monkeypatch):
+    """Verify macOS Menu Bar icon generation and LaunchAgent plist toggle work cross-platform."""
+    import plistlib
+
+    from tinsel_connect import beta_app
+
+    plist_file = tmp_path / "com.tinselconnect.beta.plist"
+    monkeypatch.setattr(beta_app.sys, "platform", "darwin")
+    monkeypatch.setattr(beta_app, "_mac_launch_agent_path", lambda: plist_file)
+
+    assert beta_app.is_autostart_enabled() is False
+    assert beta_app.toggle_autostart() is True
+    assert beta_app.is_autostart_enabled() is True
+
+    parsed = plistlib.loads(plist_file.read_bytes())
+    assert parsed["Label"] == "com.tinselconnect.beta"
+    assert parsed["RunAtLoad"] is True
+    assert "--no-browser" in parsed["ProgramArguments"]
+
+    # Toggling again removes the LaunchAgent plist cleanly
+    assert beta_app.toggle_autostart() is False
+    assert not plist_file.exists()
+
+    # macOS Menu Bar icon renders a crisp 44x44 RGBA transparent template glyph
+    img = beta_app._build_tray_icon()
+    assert img.size == (44, 44)
+    assert img.mode == "RGBA"
+
